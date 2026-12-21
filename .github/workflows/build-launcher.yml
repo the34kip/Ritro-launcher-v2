@@ -56,6 +56,7 @@ jobs:
           try {
             $rels = Invoke-RestMethod -Uri "https://api.github.com/repos/the34kip/Ritro-launcher-v2/releases?per_page=100" -Headers $headers
             foreach ($r in $rels) {
+              if ($r.draft -or $r.prerelease) { continue }
               $t = [string]$r.tag_name
               if ($t -match '^launcher-v(\d+)\.(\d+)\.(\d+)$') {
                 $n = [int]$Matches[1] * 1000000 + [int]$Matches[2] * 1000 + [int]$Matches[3]
@@ -63,14 +64,14 @@ jobs:
               }
             }
           } catch {
-            Write-Host "release lookup skipped: $_"
+            throw "release lookup failed: $_"
           }
           if ($latest -gt 0) {
             $major = [math]::Floor($latest / 1000000)
             $minor = [math]::Floor(($latest % 1000000) / 1000)
             $patch = ($latest % 1000) + 1
           } else {
-            $major = 1; $minor = 0; $patch = 15
+            $major = 1; $minor = 0; $patch = 1
           }
           $version = "$major.$minor.$patch"
           "version=$version" >> $env:GITHUB_OUTPUT
@@ -143,7 +144,7 @@ jobs:
 
             - Installer: `RitroLauncher-Setup.exe` (per-user or all-users, Start Menu, optional desktop shortcut, uninstaller)
             - Silent install: `RitroLauncher-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART` (optional: `/ALLUSERS`, `/CURRENTUSER`, `/DIR="..."`, `/TASKS="desktopicon"`, `/LAUNCH=1`)
-            - Update check URL: https://api.github.com/repos/the34kip/Ritro-launcher-v2/releases/latest
+            - Update check: lists https://api.github.com/repos/the34kip/Ritro-launcher-v2/releases?per_page=100 and picks the newest launcher-v* tag
             - App version: ${{ steps.meta.outputs.version }}
           files: |
             target/release/ritro-launcher.exe
