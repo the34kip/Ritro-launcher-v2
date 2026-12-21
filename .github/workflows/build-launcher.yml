@@ -1,0 +1,150 @@
+name: build-launcher
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "src/**"
+      - "assets/**"
+      - "Cargo.toml"
+      - "build.rs"
+      - "installer/**"
+      - ".github/workflows/build-launcher.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-launcher
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Ensure launcher source present
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "src\main.rs")) {
+            $zip = Join-Path $env:RUNNER_TEMP "launcher-source.zip"
+            Invoke-WebRequest -Uri "https://github.com/the34kip/Ritro-launcher-v2/releases/download/bootstrap-source/launcher-source.zip" -OutFile $zip
+            Expand-Archive -Path $zip -DestinationPath "." -Force
+            git config user.name "pally-sync"
+            git config user.email "pally-sync@users.noreply.github.com"
+            git add -A
+            git commit -m "launcher: import source"
+            git push origin HEAD:main
+          }
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Resolve version
+        id: meta
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/vnd.github+json" }
+          $latest = 0
+          try {
+            $rels = Invoke-RestMethod -Uri "https://api.github.com/repos/the34kip/Ritro-launcher-v2/releases?per_page=100" -Headers $headers
+            foreach ($r in $rels) {
+              $t = [string]$r.tag_name
+              if ($t -match '^launcher-v(\d+)\.(\d+)\.(\d+)$') {
+                $n = [int]$Matches[1] * 1000000 + [int]$Matches[2] * 1000 + [int]$Matches[3]
+                if ($n -gt $latest) { $latest = $n }
+              }
+            }
+          } catch {
+            Write-Host "release lookup skipped: $_"
+          }
+          if ($latest -gt 0) {
+            $major = [math]::Floor($latest / 1000000)
+            $minor = [math]::Floor(($latest % 1000000) / 1000)
+            $patch = ($latest % 1000) + 1
+          } else {
+            $major = 1; $minor = 0; $patch = 15
+          }
+          $version = "$major.$minor.$patch"
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "version=$version"
+
+      - name: cargo build --release
+        env:
+          RITRO_BUILD_VERSION: ${{ steps.meta.outputs.version }}
+        run: cargo build --release
+
+      - name: Resolve installed size
+        id: size
+        shell: pwsh
+        run: |
+          $exe = Get-Item "target\release\ritro-launcher.exe"
+          $readme = Get-Item "README-RS-FA.md"
+          $size = [int64]$exe.Length + [int64]$readme.Length + 65536
+          "size_bytes=$size" >> $env:GITHUB_OUTPUT
+          Write-Host "size_bytes=$size"
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Build installer (ISCC)
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw "ISCC.exe not found" }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          & $iscc "/DMyAppVersion=${{ steps.meta.outputs.version }}" "/DMyAppSizeBytes=${{ steps.size.outputs.size_bytes }}" "installer\installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+
+      - name: List outputs
+        shell: pwsh
+        run: |
+          Get-ChildItem target\release\ritro-launcher.exe
+          Get-ChildItem dist\RitroLauncher-Setup.exe
+
+      - name: Verify installer metadata
+        shell: pwsh
+        run: |
+          $exe = Get-Item "target\release\ritro-launcher.exe"
+          $setup = Get-Item "dist\RitroLauncher-Setup.exe"
+          $vi = $setup.VersionInfo
+          Write-Host ("exe:   {0} bytes  sha256={1}" -f $exe.Length, (Get-FileHash $exe.FullName -Algorithm SHA256).Hash)
+          Write-Host ("setup: {0} bytes  sha256={1}" -f $setup.Length, (Get-FileHash $setup.FullName -Algorithm SHA256).Hash)
+          Write-Host ("setup version info: product='{0}' productVersion='{1}' fileVersion='{2}' company='{3}' description='{4}'" -f $vi.ProductName, $vi.ProductVersion, $vi.FileVersion, $vi.CompanyName, $vi.FileDescription)
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RitroLauncher-windows
+          path: |
+            target/release/ritro-launcher.exe
+            dist/RitroLauncher-Setup.exe
+          if-no-files-found: error
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: launcher-v${{ steps.meta.outputs.version }}
+          name: Ritro Launcher v${{ steps.meta.outputs.version }}
+          make_latest: true
+          body: |
+            Windows x64 installer and standalone executable for Ritro Launcher.
+
+            - Installer: `RitroLauncher-Setup.exe` (per-user or all-users, Start Menu, optional desktop shortcut, uninstaller)
+            - Silent install: `RitroLauncher-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART` (optional: `/ALLUSERS`, `/CURRENTUSER`, `/DIR="..."`, `/TASKS="desktopicon"`, `/LAUNCH=1`)
+            - Update check URL: https://api.github.com/repos/the34kip/Ritro-launcher-v2/releases/latest
+            - App version: ${{ steps.meta.outputs.version }}
+          files: |
+            target/release/ritro-launcher.exe
+            dist/RitroLauncher-Setup.exe
