@@ -396,6 +396,8 @@ fn add_item(
         file: file.to_string(),
         version,
         crack,
+        kind: String::new(),
+        backup: String::new(),
     });
 }
 

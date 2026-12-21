@@ -574,15 +574,28 @@ pub fn is_archive(path: &Path) -> bool {
 /// Extract an archive into `dest`. Zip uses the bundled `zip` crate; other formats use
 /// 7-Zip / WinRAR / UnRAR / tar when one of them is installed.
 pub fn extract_archive(archive: &Path, dest: &Path) -> Result<String, String> {
+    extract_archive_pw(archive, dest, "")
+}
+
+/// Same as `extract_archive` with an optional archive password (7-Zip/WinRAR/unzip).
+pub fn extract_archive_pw(archive: &Path, dest: &Path, password: &str) -> Result<String, String> {
     let ext = archive
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     fs::create_dir_all(dest).map_err(|e| format!("پوشه مقصد ساخته نشد: {}", e))?;
     if ext == "zip" {
-        return extract_zip(archive, dest);
+        match extract_zip(archive, dest) {
+            Ok(msg) => return Ok(msg),
+            Err(e) => {
+                if password.trim().is_empty() {
+                    return Err(e);
+                }
+                return extract_with_tool(archive, dest, password);
+            }
+        }
     }
-    extract_with_tool(archive, dest)
+    extract_with_tool(archive, dest, password)
 }
 
 fn extract_zip(archive: &Path, dest: &Path) -> Result<String, String> {
@@ -642,18 +655,31 @@ fn candidate_tools() -> Vec<(String, Vec<String>)> {
     tools
 }
 
-fn extract_with_tool(archive: &Path, dest: &Path) -> Result<String, String> {
+fn extract_with_tool(archive: &Path, dest: &Path, password: &str) -> Result<String, String> {
     let archive_s = archive.to_string_lossy().to_string();
     let dest_s = dest.to_string_lossy().to_string();
+    let pw = password.trim();
     for (tool, _) in candidate_tools() {
         let lower = tool.to_lowercase();
         let mut cmd = std::process::Command::new(&tool);
         if lower.contains("7z") {
-            cmd.arg("x").arg("-y").arg(format!("-o{}", dest_s)).arg(&archive_s);
+            cmd.arg("x").arg("-y");
+            if !pw.is_empty() {
+                cmd.arg(format!("-p{}", pw));
+            }
+            cmd.arg(format!("-o{}", dest_s)).arg(&archive_s);
         } else if lower.contains("unrar") || lower.contains("winrar") {
-            cmd.arg("x").arg("-y").arg(&archive_s).arg(format!("{}\\", dest_s));
+            cmd.arg("x").arg("-y");
+            if !pw.is_empty() {
+                cmd.arg(format!("-p{}", pw));
+            }
+            cmd.arg(&archive_s).arg(format!("{}\\", dest_s));
         } else if lower.ends_with("unzip") {
-            cmd.arg("-o").arg(&archive_s).arg("-d").arg(&dest_s);
+            cmd.arg("-o");
+            if !pw.is_empty() {
+                cmd.arg(format!("-P{}", pw));
+            }
+            cmd.arg(&archive_s).arg("-d").arg(&dest_s);
         } else {
             // Windows tar.exe (bsdtar) or unix tar
             cmd.arg("-xf").arg(&archive_s).arg("-C").arg(&dest_s);

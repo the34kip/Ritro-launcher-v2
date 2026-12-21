@@ -487,10 +487,23 @@ pub struct UserInfo {
     pub level: i64,
     pub is_pro: bool,
     pub pro_expires_at: String,
+    pub github_linked: bool,
+    pub github_username: String,
+    pub steam_linked: bool,
+    pub steam_persona: String,
+    pub has_password: bool,
+    pub sign_in_methods: Vec<String>,
 }
 
 impl UserInfo {
     pub fn from_value(v: &Value) -> UserInfo {
+        let github = v.get("github").cloned().unwrap_or(Value::Null);
+        let steam = v.get("steam").cloned().unwrap_or(Value::Null);
+        let methods = v
+            .get("sign_in_methods")
+            .and_then(|m| m.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
         UserInfo {
             id: vi(v, "id"),
             username: vs(v, "username"),
@@ -500,6 +513,12 @@ impl UserInfo {
             level: vi(v, "level"),
             is_pro: vb(v, "is_pro"),
             pro_expires_at: vs(v, "pro_expires_at"),
+            github_linked: vb(&github, "linked"),
+            github_username: vs(&github, "username"),
+            steam_linked: vb(&steam, "linked"),
+            steam_persona: vs(&steam, "persona"),
+            has_password: vb(v, "has_password"),
+            sign_in_methods: methods,
         }
     }
 }

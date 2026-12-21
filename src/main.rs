@@ -6,6 +6,7 @@ mod api;
 mod covers;
 mod detect;
 mod download;
+mod install;
 mod shaping;
 mod store;
 
@@ -67,15 +68,16 @@ impl Palette {
         let [r, g, b] = parse_hex(hex);
         let lum = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
         Palette {
-            bg: Color32::from_rgb(0, 0, 0),
-            surface: Color32::from_rgb(0x0b, 0x0b, 0x0b),
-            surface2: Color32::from_rgb(0x12, 0x12, 0x12),
-            hover: Color32::from_rgb(0x1c, 0x1c, 0x1c),
+            // Fluent dark (mica-like) surfaces with the site accent on top.
+            bg: Color32::from_rgb(0x0f, 0x0f, 0x0f),
+            surface: Color32::from_rgb(0x19, 0x19, 0x19),
+            surface2: Color32::from_rgb(0x23, 0x23, 0x23),
+            hover: Color32::from_rgb(0x2f, 0x2f, 0x2f),
             title: Color32::from_rgb(255, 255, 255),
-            text: Color32::from_rgb(0xc9, 0xc9, 0xc9),
-            muted: Color32::from_rgb(0x96, 0x96, 0x96),
-            faint: Color32::from_rgb(0x66, 0x66, 0x66),
-            line: Color32::from_rgb(0x1a, 0x1a, 0x1a),
+            text: Color32::from_rgb(0xd6, 0xd6, 0xd6),
+            muted: Color32::from_rgb(0x9c, 0x9c, 0x9c),
+            faint: Color32::from_rgb(0x6c, 0x6c, 0x6c),
+            line: Color32::from_rgb(0x2c, 0x2c, 0x2c),
             accent: Color32::from_rgb(r, g, b),
             accent_ink: if lum > 150.0 { Color32::from_rgb(0, 0, 0) } else { Color32::from_rgb(255, 255, 255) },
         }
@@ -111,13 +113,13 @@ fn apply_style(ctx: &egui::Context, pal: &Palette) {
     vis.widgets.active.weak_bg_fill = pal.accent;
     vis.widgets.active.bg_stroke = Stroke::NONE;
     vis.widgets.active.fg_stroke = Stroke::new(1.0, pal.accent_ink);
-    vis.window_rounding = egui::Rounding::same(0.0);
-    vis.menu_rounding = egui::Rounding::same(0.0);
-    vis.widgets.inactive.rounding = egui::Rounding::same(0.0);
-    vis.widgets.hovered.rounding = egui::Rounding::same(0.0);
-    vis.widgets.active.rounding = egui::Rounding::same(0.0);
-    vis.widgets.noninteractive.rounding = egui::Rounding::same(0.0);
-    vis.widgets.open.rounding = egui::Rounding::same(0.0);
+    vis.window_rounding = egui::Rounding::same(10.0);
+    vis.menu_rounding = egui::Rounding::same(8.0);
+    vis.widgets.inactive.rounding = egui::Rounding::same(6.0);
+    vis.widgets.hovered.rounding = egui::Rounding::same(6.0);
+    vis.widgets.active.rounding = egui::Rounding::same(6.0);
+    vis.widgets.noninteractive.rounding = egui::Rounding::same(6.0);
+    vis.widgets.open.rounding = egui::Rounding::same(6.0);
     ctx.all_styles_mut(|style| style.visuals = vis.clone());
     ctx.style_mut(|style| {
         style.spacing.item_spacing = vec2(8.0, 8.0);
@@ -280,7 +282,10 @@ fn button(
         BtnStyle::Ghost => (if hovered { pal.hover } else { pal.surface2 }, if hovered { pal.title } else { pal.text }),
         BtnStyle::Danger => (if hovered { Color32::from_rgb(0x3a, 0x18, 0x18) } else { Color32::from_rgb(0x26, 0x12, 0x12) }, Color32::from_rgb(0xff, 0x8a, 0x8a)),
     };
-    p.rect_filled(rect, 0.0, fill);
+    p.rect_filled(rect, 6.0, fill);
+    if style == BtnStyle::Ghost {
+        p.rect_stroke(rect, 6.0, Stroke::new(1.0, pal.line));
+    }
     let cp = p.with_clip_rect(rect);
     let galley = cp.layout_no_wrap(fa(label), font(13.0), fg);
     let icon_sz = 16.0;
@@ -298,10 +303,10 @@ fn button(
 }
 
 fn progress_bar(p: &egui::Painter, rect: Rect, frac: f32, pal: &Palette) {
-    p.rect_filled(rect, 0.0, pal.surface2);
+    p.rect_filled(rect, 3.0, pal.surface2);
     let f = frac.clamp(0.0, 1.0);
     if f > 0.0 {
-        p.rect_filled(Rect::from_min_size(rect.min, vec2((rect.width() * f).max(2.0), rect.height())), 0.0, pal.accent);
+        p.rect_filled(Rect::from_min_size(rect.min, vec2((rect.width() * f).max(2.0), rect.height())), 3.0, pal.accent);
     }
 }
 
@@ -431,6 +436,57 @@ fn pick_folder() -> Result<Option<String>, String> {
 
 // --- messages ------------------------------------------------------------------------
 
+#[derive(Clone, Default)]
+struct UpdateItem {
+    title: String,
+    version: String,
+    body: String,
+    date: String,
+}
+
+#[derive(Clone, Default)]
+struct CommentItem {
+    author: String,
+    body: String,
+    rating: i64,
+    date: String,
+}
+
+#[derive(Clone, Default)]
+struct CommentData {
+    form_token: String,
+    items: Vec<CommentItem>,
+    count: i64,
+}
+
+#[derive(Clone)]
+struct PendingInstall {
+    detail: Detail,
+    choice: install::Choice,
+    mode: u8,
+    password: String,
+}
+
+#[derive(Clone)]
+struct InstallJob {
+    id: u64,
+    title: String,
+    kind_label: String,
+    slug: String,
+    listing_id: i64,
+    detail_kind: String,
+    cover: String,
+    mode: u8,
+    /// 0 = downloading, 1 = extracting/installing, 2 = done, 3 = failed
+    phase: u8,
+    message: String,
+    target: String,
+    backup: String,
+    staging: String,
+    password: String,
+    keys: Vec<u64>,
+}
+
 enum Msg {
     Feed(Result<FeedData, String>),
     List {
@@ -451,6 +507,13 @@ enum Msg {
     Update(Result<Option<(String, String, String)>, String>),
     UpdateInstall(String),
     Preset(String),
+    Updates(Result<Vec<UpdateItem>, String>),
+    Comments(Result<CommentData, String>),
+    RatingPosted(Result<String, String>),
+    CommentPosted(Result<String, String>),
+    PickedFolder(Result<Option<String>, String>, PendingInstall),
+    InstallDone(u64, Result<(String, String), String>),
+    Restore(Result<String, String>, String),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -467,6 +530,7 @@ enum LibTab {
     Downloading,
     Installed,
     Favourites,
+    Wishlist,
 }
 
 struct App {
@@ -538,6 +602,16 @@ struct App {
     update_dismissed: bool,
     update_busy: bool,
     preset_busy: bool,
+    updates: Vec<UpdateItem>,
+    updates_loading: bool,
+    comments: CommentData,
+    comments_loading: bool,
+    rating_value: i64,
+    post_busy: bool,
+    comment_input: String,
+    wishlist: Vec<store::WishItem>,
+    install_jobs: Vec<InstallJob>,
+    job_seq: u64,
 }
 
 impl App {
@@ -623,6 +697,16 @@ impl App {
             update_dismissed: false,
             update_busy: false,
             preset_busy: false,
+            updates: Vec::new(),
+            updates_loading: false,
+            comments: CommentData::default(),
+            comments_loading: false,
+            rating_value: 0,
+            post_busy: false,
+            comment_input: String::new(),
+            wishlist: store::load_wishlist(),
+            install_jobs: Vec::new(),
+            job_seq: 0,
         };
 
         // Restore paused downloads from the previous run (resume continues from .part file).
@@ -687,33 +771,89 @@ impl App {
         let cur = APP_VERSION.to_string();
         std::thread::spawn(move || {
             let res: Result<Option<(String, String, String)>, String> = (|| {
-                let resp = api::http().get("https://api.github.com/repos/the34kip/Ritro-launcher-v2/releases/latest")
-                    .header("Accept", "application/vnd.github+json").send().map_err(|e| e.to_string())?;
-                if !resp.status().is_success() { return Ok(None); }
-                let v: serde_json::Value = resp.json().map_err(|e| e.to_string())?;
-                let tag = v.get("tag_name").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                let url = v.get("html_url").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                let mut asset = String::new();
-                if let Some(items) = v.get("assets").and_then(|x| x.as_array()) {
-                    for a in items {
-                        let name = a.get("name").and_then(|x| x.as_str()).unwrap_or("");
-                        if name.eq_ignore_ascii_case("RitroLauncher-Setup.exe") {
-                            asset = a.get("browser_download_url").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                            break;
+                let resp = api::http()
+                    .get("https://api.github.com/repos/the34kip/Ritro-launcher-v2/releases?per_page=100")
+                    .header("Accept", "application/vnd.github+json")
+                    .send()
+                    .map_err(|e| e.to_string())?;
+                if !resp.status().is_success() {
+                    return Ok(None);
+                }
+                let releases: Vec<serde_json::Value> = resp.json().map_err(|e| e.to_string())?;
+                let parse = |s: &str| -> Vec<u32> {
+                    s.trim_start_matches("launcher-v")
+                        .trim_start_matches('v')
+                        .split('.')
+                        .map(|p| {
+                            p.chars()
+                                .take_while(|c| c.is_ascii_digit())
+                                .collect::<String>()
+                                .parse::<u32>()
+                                .unwrap_or(0)
+                        })
+                        .collect()
+                };
+                let ver_gt = |a: &Vec<u32>, b: &Vec<u32>| -> bool {
+                    for i in 0..a.len().max(b.len()) {
+                        let (x, y) = (*a.get(i).unwrap_or(&0), *b.get(i).unwrap_or(&0));
+                        if x != y {
+                            return x > y;
                         }
                     }
+                    false
+                };
+                let cur_ver = parse(&cur);
+                let mut best_ver: Vec<u32> = Vec::new();
+                let mut best_tag = String::new();
+                let mut best_url = String::new();
+                let mut best_asset = String::new();
+                for rel in releases.iter() {
+                    if rel.get("draft").and_then(|x| x.as_bool()).unwrap_or(false) {
+                        continue;
+                    }
+                    if rel.get("prerelease").and_then(|x| x.as_bool()).unwrap_or(false) {
+                        continue;
+                    }
+                    let tag = rel.get("tag_name").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                    if !tag.starts_with("launcher-v") {
+                        continue;
+                    }
+                    let ver = parse(&tag);
+                    if ver.is_empty() {
+                        continue;
+                    }
+                    if !best_ver.is_empty() && !ver_gt(&ver, &best_ver) {
+                        continue;
+                    }
+                    let url = rel.get("html_url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let mut asset = String::new();
+                    if let Some(items) = rel.get("assets").and_then(|x| x.as_array()) {
+                        for a in items {
+                            let name = a.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                            if name.eq_ignore_ascii_case("RitroLauncher-Setup.exe") {
+                                asset = a
+                                    .get("browser_download_url")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                break;
+                            }
+                        }
+                    }
+                    best_ver = ver;
+                    best_tag = tag;
+                    best_url = url;
+                    best_asset = asset;
                 }
-                let parse = |s: &str| -> Vec<u32> { s.trim_start_matches("launcher-v").trim_start_matches('v').split('.')
-                    .map(|p| p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u32>().unwrap_or(0)).collect() };
-                let (a, b) = (parse(&tag), parse(&cur));
-                let mut newer = false;
-                for i in 0..a.len().max(b.len()) {
-                    let (x, y) = (*a.get(i).unwrap_or(&0), *b.get(i).unwrap_or(&0));
-                    if x != y { newer = x > y; break; }
+                if !best_ver.is_empty() && ver_gt(&best_ver, &cur_ver) {
+                    Ok(Some((best_tag, best_url, best_asset)))
+                } else {
+                    Ok(None)
                 }
-                if newer { Ok(Some((tag, url, asset))) } else { Ok(None) }
             })();
-            if let Ok(Some(v)) = res { let _ = tx.send(Msg::Update(Ok(Some(v)))); }
+            if let Ok(Some(v)) = res {
+                let _ = tx.send(Msg::Update(Ok(Some(v))));
+            }
             ctx.request_repaint();
         });
     }
@@ -761,6 +901,429 @@ impl App {
                 Ok("پریست Ritro در AWNext نصب شد.".to_string())
             })();
             let _ = tx.send(Msg::Preset(match res { Ok(t) => t, Err(e) => format!("نصب پریست نشد: {}", e) }));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Load the listing's updates (اخبار و تغییرات) and its comments/rating thread.
+    fn load_extra(&mut self, slug: &str) {
+        self.updates.clear();
+        self.updates_loading = true;
+        self.comments = CommentData::default();
+        self.comments_loading = true;
+        let slug1 = slug.to_string();
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let res = (|| -> Result<Vec<UpdateItem>, String> {
+                let v = api.get_value(&format!("/api/downloads/{}/updates?limit=5", slug1))?;
+                let mut out: Vec<UpdateItem> = Vec::new();
+                if let Some(arr) = v.get("items").and_then(|x| x.as_array()) {
+                    for it in arr {
+                        let shown = api::vs(it, "shown_at");
+                        let date = if shown.is_empty() { api::vs(it, "released_at") } else { shown };
+                        out.push(UpdateItem {
+                            title: api::vs(it, "title"),
+                            version: api::vs(it, "version"),
+                            body: api::vs(it, "body"),
+                            date,
+                        });
+                    }
+                }
+                Ok(out)
+            })();
+            let _ = tx.send(Msg::Updates(res));
+            ctx.request_repaint();
+        });
+        let slug2 = slug.to_string();
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let res = (|| -> Result<CommentData, String> {
+                let v = api.get_value(&format!("/api/downloads/{}/comments", slug2))?;
+                let mut data = CommentData {
+                    form_token: api::vs(&v, "form_token"),
+                    count: api::vi(&v, "count"),
+                    items: Vec::new(),
+                };
+                if let Some(arr) = v.get("root").and_then(|x| x.as_array()) {
+                    for c in arr.iter().take(20) {
+                        data.items.push(CommentItem {
+                            author: api::vs(c, "author"),
+                            body: api::vs(c, "body"),
+                            rating: api::vi(c, "rating"),
+                            date: api::vs(c, "created_at"),
+                        });
+                    }
+                }
+                Ok(data)
+            })();
+            let _ = tx.send(Msg::Comments(res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn toggle_wish_from_detail(&mut self, d: &Detail) {
+        if let Some(i) = self.wishlist.iter().position(|w| w.slug == d.slug) {
+            self.wishlist.remove(i);
+            self.say("از ویش‌لیست حذف شد.");
+        } else {
+            self.wishlist.push(store::WishItem {
+                id: d.id,
+                slug: d.slug.clone(),
+                title: d.title.clone(),
+                kind_label: d.kind_label.clone(),
+                cover: api::abs_url(&self.cfg.base_url, &d.cover),
+            });
+            self.say("به ویش‌لیست اضافه شد.");
+        }
+        store::save_wishlist(&self.wishlist);
+    }
+
+    fn start_entry(&mut self, entry: &Arc<DlEntry>) {
+        let max_parallel = self.cfg.parallel_downloads.max(1) as usize;
+        let active = self
+            .downloads
+            .iter()
+            .filter(|e| e.flags.active.load(std::sync::atomic::Ordering::SeqCst))
+            .count();
+        if active >= max_parallel {
+            return;
+        }
+        let repaint: download::Repaint = {
+            let ctx = self.ctx.clone();
+            Arc::new(move || ctx.request_repaint())
+        };
+        download::spawn((**entry).clone(), repaint);
+    }
+
+    /// Queue one part into `dest_dir` (used by the plain download list and by one-click
+    /// install). Existing active or finished copies of the exact same part are reused so
+    /// nothing is downloaded twice.
+    fn queue_part_at(
+        &mut self,
+        detail: &Detail,
+        part_index: u32,
+        edition_id: Option<i64>,
+        part: &Part,
+        dest_dir: &str,
+        extract: bool,
+    ) -> Option<u64> {
+        let base = self.cfg.base_url.trim().trim_end_matches('/').to_string();
+        let direct = if !part.hosted && !part.url.trim().is_empty() {
+            Some(api::abs_url(&base, &part.url))
+        } else {
+            None
+        };
+        if part.hosted && self.cfg.cookie.is_empty() && self.cfg.token.is_empty() {
+            self.say("این فایل روی سرور ریترو است؛ اول از بخش حساب وارد شو یا در مرورگر باز کن.");
+            return None;
+        }
+        if !part.hosted && direct.is_none() {
+            self.say("لینک دانلود این بخش خالی است.");
+            return None;
+        }
+        if let Some(existing) = self.downloads.iter().find(|e| {
+            let st = e.status.lock().map(|g| g.state).unwrap_or(DlState::Cancelled);
+            e.spec.slug == detail.slug
+                && e.spec.part == part_index
+                && e.spec.edition_id == edition_id
+                && e.spec.dest_dir == dest_dir
+                && !matches!(st, DlState::Cancelled | DlState::Failed)
+        }) {
+            let st = existing.status.lock().map(|g| g.clone()).unwrap_or_default();
+            if st.state == DlState::Done && !st.dest_file.is_empty() && Path::new(&st.dest_file).exists() {
+                return Some(existing.key);
+            }
+            if st.state != DlState::Done {
+                return Some(existing.key);
+            }
+        }
+        let spec = Spec {
+            base: base.clone(),
+            slug: detail.slug.clone(),
+            part: part_index,
+            edition_id,
+            cookie: self.cfg.cookie.clone(),
+            token: self.cfg.token.clone(),
+            direct_url: direct,
+            file_name: String::new(),
+            dest_dir: dest_dir.to_string(),
+            title: detail.title.clone(),
+            kind_label: detail.kind_label.clone(),
+            listing_id: detail.id,
+            cover: api::abs_url(&base, &detail.cover),
+            extract,
+        };
+        let key = self.next_key;
+        self.next_key += 1;
+        let entry = Arc::new(DlEntry::new(key, spec));
+        self.downloads.push(entry.clone());
+        self.start_entry(&entry);
+        self.persist_queue();
+        Some(key)
+    }
+
+    /// Start a one-click install (mode 1 = game) or a mod/فارسی‌ساز install (mode 2):
+    /// pick the smallest part set now, ask for the destination folder, then download,
+    /// extract, apply the crack (games) or back up + copy (mods) in the background.
+    fn begin_install(&mut self, detail: &Detail, mode: u8) {
+        let choice = match install::least_size(detail) {
+            Some(c) => c,
+            None => {
+                self.say("لینک دانلودی برای این آیتم ثبت نشده است.");
+                return;
+            }
+        };
+        if choice.parts.iter().any(|(_, p)| p.hosted)
+            && self.cfg.cookie.is_empty()
+            && self.cfg.token.is_empty()
+        {
+            self.say("این فایل روی سرور ریترو است؛ اول از بخش حساب وارد شو.");
+            return;
+        }
+        let tip = if mode == 1 {
+            "پوشه نصب بازی را انتخاب کن."
+        } else {
+            "پوشه بازی را برای نصب ماد / فارسی‌ساز انتخاب کن."
+        };
+        self.say(tip);
+        let pending = PendingInstall {
+            detail: detail.clone(),
+            choice,
+            mode,
+            password: detail.archive_password.clone(),
+        };
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let res = pick_folder();
+            let _ = tx.send(Msg::PickedFolder(res, pending));
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_pending_install(&mut self, target: String, pending: PendingInstall) {
+        self.job_seq += 1;
+        let job_id = self.job_seq;
+        let ed_tag = pending
+            .choice
+            .edition_id
+            .map(|e| format!("ed{}", e))
+            .unwrap_or_else(|| "base".to_string());
+        let staging = PathBuf::from(&self.cfg.download_dir)
+            .join("_staging")
+            .join(format!("{}-{}-{}", download::sanitize(&pending.detail.slug), ed_tag, job_id));
+        let _ = std::fs::create_dir_all(&staging);
+        let staging_s = staging.to_string_lossy().to_string();
+        let detail = pending.detail.clone();
+        let mut keys: Vec<u64> = Vec::new();
+        for (part_no, part) in pending.choice.parts.clone() {
+            if let Some(k) = self.queue_part_at(&detail, part_no, pending.choice.edition_id, &part, &staging_s, false) {
+                keys.push(k);
+            }
+        }
+        if keys.is_empty() {
+            self.say("هیچ پارتی برای دانلود آماده نشد.");
+            return;
+        }
+        let backup = if pending.mode == 2 {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            store::app_data_dir()
+                .join("backups")
+                .join(download::sanitize(&detail.slug))
+                .join(format!("{}", ts))
+                .to_string_lossy()
+                .to_string()
+        } else {
+            String::new()
+        };
+        let title = detail.title.clone();
+        let cover = api::abs_url(&self.cfg.base_url, &detail.cover);
+        self.install_jobs.push(InstallJob {
+            id: job_id,
+            title: title.clone(),
+            kind_label: detail.kind_label.clone(),
+            slug: detail.slug.clone(),
+            listing_id: detail.id,
+            detail_kind: detail.kind.clone(),
+            cover,
+            mode: pending.mode,
+            phase: 0,
+            message: format!("دانلود {} پارت ({})", keys.len(), pending.choice.label),
+            target,
+            backup,
+            staging: staging_s,
+            password: pending.password.clone(),
+            keys,
+        });
+        self.say(&format!("نصب «{}» شروع شد.", title));
+    }
+
+    /// Advance install jobs: report download progress, and when every part is on disk
+    /// start the extract/install worker.
+    fn tick_installs(&mut self) {
+        let mut toast: Option<String> = None;
+        let mut to_start: Vec<InstallJob> = Vec::new();
+        for job in self.install_jobs.iter_mut() {
+            if job.phase != 0 {
+                continue;
+            }
+            let mut total: u64 = 0;
+            let mut done: u64 = 0;
+            let mut all_done = true;
+            let mut failed: Option<String> = None;
+            for k in &job.keys {
+                let ent = match self.downloads.iter().find(|e| e.key == *k) {
+                    Some(e) => e,
+                    None => {
+                        all_done = false;
+                        continue;
+                    }
+                };
+                let st = ent.status.lock().map(|g| g.clone()).unwrap_or_default();
+                total += st.total;
+                done += st.done;
+                match st.state {
+                    DlState::Done => {}
+                    DlState::Failed => {
+                        failed = Some(if st.error.is_empty() {
+                            "دانلود ناموفق بود".to_string()
+                        } else {
+                            st.error.clone()
+                        });
+                    }
+                    DlState::Cancelled => failed = Some("دانلود لغو شد".to_string()),
+                    _ => all_done = false,
+                }
+            }
+            if let Some(err) = failed {
+                job.phase = 3;
+                job.message = format!("نصب انجام نشد: {}", err);
+                toast = Some(format!("نصب «{}» انجام نشد.", job.title));
+                continue;
+            }
+            if total > 0 {
+                job.message = format!(
+                    "دانلود پارت‌ها: {} از {} ({:.0}%)",
+                    download::human_size(done),
+                    download::human_size(total),
+                    (done as f32 / total as f32) * 100.0
+                );
+            }
+            if all_done {
+                job.phase = 1;
+                job.message = "در حال استخراج و نصب...".to_string();
+                to_start.push(job.clone());
+            }
+        }
+        if let Some(t) = toast {
+            self.say(&t);
+        }
+        for job in to_start {
+            let tx = self.tx.clone();
+            let ctx = self.ctx.clone();
+            let staging = PathBuf::from(&job.staging);
+            let target = PathBuf::from(&job.target);
+            let backup = PathBuf::from(&job.backup);
+            let password = job.password.clone();
+            let mode = job.mode;
+            let slug = job.slug.clone();
+            let id = job.id;
+            std::thread::spawn(move || {
+                let res = (|| -> Result<(String, String), String> {
+                    if mode == 1 {
+                        std::fs::create_dir_all(&target)
+                            .map_err(|e| format!("ساخت پوشه نصب ممکن نشد: {}", e))?;
+                        let n = install::extract_staging(&staging, &target, &password)?;
+                        let crack_n = install::apply_crack(&target);
+                        let _ = std::fs::remove_dir_all(&staging);
+                        let msg = if crack_n > 0 {
+                            format!("نصب شد ({} فایل، {} فایل کرک اعمال شد)", n, crack_n)
+                        } else {
+                            format!("نصب شد ({} فایل)", n)
+                        };
+                        Ok((msg, String::new()))
+                    } else {
+                        let work = staging.join("_extracted");
+                        let _ = std::fs::remove_dir_all(&work);
+                        install::extract_staging(&staging, &work, &password)?;
+                        let manifest = install::install_mod_with_backup(&work, &target, &backup, &slug)?;
+                        let _ = std::fs::remove_dir_all(&staging);
+                        Ok((
+                            format!(
+                                "نصب شد: {} فایل ({} فایل پشتیبان‌گیری شد)",
+                                manifest.overwritten.len() + manifest.added.len(),
+                                manifest.overwritten.len()
+                            ),
+                            manifest.backup_dir,
+                        ))
+                    }
+                })();
+                let _ = tx.send(Msg::InstallDone(id, res));
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    fn post_rating(&mut self, value: i64) {
+        if self.cfg.cookie.is_empty() && self.cfg.token.is_empty() {
+            self.say("برای امتیاز دادن اول وارد حساب شو.");
+            return;
+        }
+        let slug = match &self.detail {
+            Some(d) => d.slug.clone(),
+            None => return,
+        };
+        if self.post_busy {
+            return;
+        }
+        self.post_busy = true;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let res = api
+                .post_json(&format!("/api/downloads/{}/rate", slug), &serde_json::json!({ "value": value }))
+                .map(|_| format!("امتیاز {} از 5 ثبت شد.", value));
+            let _ = tx.send(Msg::RatingPosted(res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn post_comment(&mut self) {
+        if self.cfg.cookie.is_empty() && self.cfg.token.is_empty() {
+            self.say("برای فرستادن نظر اول وارد حساب شو.");
+            return;
+        }
+        let text = self.comment_input.trim().to_string();
+        if text.chars().count() < 2 {
+            self.say("متن نظر کوتاه است.");
+            return;
+        }
+        let slug = match &self.detail {
+            Some(d) => d.slug.clone(),
+            None => return,
+        };
+        if self.post_busy {
+            return;
+        }
+        self.post_busy = true;
+        let token = self.comments.form_token.clone();
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let body = serde_json::json!({ "body": text, "form_token": token, "website": "" });
+            let res = api
+                .post_json(&format!("/api/downloads/{}/comments", slug), &body)
+                .map(|_| "نظر ثبت شد.".to_string());
+            let _ = tx.send(Msg::CommentPosted(res));
             ctx.request_repaint();
         });
     }
@@ -1055,18 +1618,9 @@ impl App {
     }
 
     fn queue_download(&mut self, detail: &Detail, part_index: u32, edition_id: Option<i64>, part: &Part, group_label: &str) {
-        let base = self.cfg.base_url.trim().trim_end_matches('/').to_string();
-        let direct = if !part.hosted && !part.url.trim().is_empty() {
-            Some(api::abs_url(&base, &part.url))
-        } else {
-            None
-        };
+        let _ = group_label;
         if part.hosted && self.cfg.cookie.is_empty() && self.cfg.token.is_empty() {
             self.say("این فایل روی سرور ریترو است؛ اول از بخش حساب وارد شو یا در مرورگر باز کن.");
-            return;
-        }
-        if !part.hosted && direct.is_none() {
-            self.say("لینک دانلود این بخش خالی است.");
             return;
         }
         let already = self.downloads.iter().any(|e| {
@@ -1081,35 +1635,17 @@ impl App {
             self.say("این دانلود همین حالا در صف است.");
             return;
         }
-        let dest_dir = PathBuf::from(&self.cfg.download_dir).join(download::sanitize(&detail.title));
-        let spec = Spec {
-            base: base.clone(),
-            slug: detail.slug.clone(),
-            part: part_index,
-            edition_id,
-            cookie: self.cfg.cookie.clone(),
-            token: self.cfg.token.clone(),
-            direct_url: direct,
-            file_name: String::new(),
-            dest_dir: dest_dir.to_string_lossy().to_string(),
-            title: detail.title.clone(),
-            kind_label: detail.kind_label.clone(),
-            listing_id: detail.id,
-            cover: api::abs_url(&base, &detail.cover),
-            extract: self.cfg.auto_extract,
-        };
-        let _ = group_label;
-        let key = self.next_key;
-        self.next_key += 1;
-        let entry = Arc::new(DlEntry::new(key, spec));
-        self.downloads.push(entry.clone());
-        let repaint: download::Repaint = {
-            let ctx = self.ctx.clone();
-            Arc::new(move || ctx.request_repaint())
-        };
-        download::spawn((*entry).clone(), repaint);
-        self.persist_queue();
-        self.say("دانلود شروع شد.");
+        let dest_dir = PathBuf::from(&self.cfg.download_dir)
+            .join(download::sanitize(&detail.title))
+            .to_string_lossy()
+            .to_string();
+        let extract = self.cfg.auto_extract;
+        if self
+            .queue_part_at(detail, part_index, edition_id, part, &dest_dir, extract)
+            .is_some()
+        {
+            self.say("دانلود شروع شد.");
+        }
     }
 
     fn remove_download(&mut self, key: u64) {
@@ -1162,8 +1698,12 @@ impl App {
                     self.detail_loading = false;
                     match res {
                         Ok(d) => {
+                            let slug = d.slug.clone();
                             self.detail = Some(d);
                             self.detail_err.clear();
+                            self.comment_input.clear();
+                            self.rating_value = 0;
+                            self.load_extra(&slug);
                         }
                         Err(e) => self.detail_err = e,
                     }
@@ -1287,6 +1827,90 @@ impl App {
                     self.preset_busy = false;
                     self.say(&text);
                 }
+                Msg::Updates(res) => {
+                    self.updates_loading = false;
+                    if let Ok(items) = res {
+                        self.updates = items;
+                    }
+                }
+                Msg::Comments(res) => {
+                    self.comments_loading = false;
+                    if let Ok(data) = res {
+                        self.comments = data;
+                    }
+                }
+                Msg::RatingPosted(res) => {
+                    self.post_busy = false;
+                    match res {
+                        Ok(t) => self.say(&t),
+                        Err(e) => self.say(&format!("امتیاز ثبت نشد: {}", e)),
+                    }
+                }
+                Msg::CommentPosted(res) => {
+                    self.post_busy = false;
+                    match res {
+                        Ok(t) => {
+                            self.comment_input.clear();
+                            self.say(&t);
+                            let slug_opt = self.detail.as_ref().map(|d| d.slug.clone());
+                            if let Some(slug) = slug_opt {
+                                self.load_extra(&slug);
+                            }
+                        }
+                        Err(e) => self.say(&format!("نظر ثبت نشد: {}", e)),
+                    }
+                }
+                Msg::PickedFolder(res, pending) => match res {
+                    Ok(Some(dir)) => self.start_pending_install(dir, pending),
+                    Ok(None) => self.say("نصب لغو شد؛ پوشه‌ای انتخاب نشد."),
+                    Err(e) => self.say(&format!("انتخاب پوشه نشد: {}", e)),
+                },
+                Msg::InstallDone(id, res) => {
+                    let job = self.install_jobs.iter().find(|j| j.id == id).cloned();
+                    if let Some(job) = job {
+                        match res {
+                            Ok((msg, backup)) => {
+                                if let Some(j) = self.install_jobs.iter_mut().find(|j| j.id == id) {
+                                    j.phase = 2;
+                                    j.message = msg.clone();
+                                    j.backup = backup.clone();
+                                }
+                                let exists = self.installed.iter().any(|i| i.path == job.target && i.slug == job.slug);
+                                if !exists {
+                                    self.installed.push(store::InstalledItem {
+                                        id: job.listing_id,
+                                        slug: job.slug.clone(),
+                                        title: job.title.clone(),
+                                        kind_label: job.kind_label.clone(),
+                                        path: job.target.clone(),
+                                        file: String::new(),
+                                        version: String::new(),
+                                        crack: String::new(),
+                                        kind: job.detail_kind.clone(),
+                                        backup,
+                                    });
+                                    store::save_installed(&self.installed);
+                                }
+                                self.say(&format!("«{}»: {}", job.title, msg));
+                            }
+                            Err(e) => {
+                                if let Some(j) = self.install_jobs.iter_mut().find(|j| j.id == id) {
+                                    j.phase = 3;
+                                    j.message = format!("نصب انجام نشد: {}", e);
+                                }
+                                self.say(&format!("نصب «{}» انجام نشد: {}", job.title, e));
+                            }
+                        }
+                    }
+                }
+                Msg::Restore(res, backup) => match res {
+                    Ok(msg) => {
+                        self.installed.retain(|i| i.backup != backup);
+                        store::save_installed(&self.installed);
+                        self.say(&msg);
+                    }
+                    Err(e) => self.say(&format!("بازگردانی نشد: {}", e)),
+                },
             }
         }
 
@@ -1312,6 +1936,8 @@ impl App {
                         file: st.file_name.clone(),
                         version: String::new(),
                         crack: String::new(),
+                        kind: String::new(),
+                        backup: String::new(),
                     });
                 }
             }
@@ -1325,23 +1951,22 @@ impl App {
             self.persist_queue();
         }
 
-        // Pick up a resume whose previous worker thread was still shutting down.
+        // Pick up queued / resumed downloads while the parallel slot limit allows.
         let mut to_start: Vec<Arc<DlEntry>> = Vec::new();
         for entry in &self.downloads {
             let paused_flag = entry.flags.paused.load(std::sync::atomic::Ordering::SeqCst);
             let active = entry.flags.active.load(std::sync::atomic::Ordering::SeqCst);
             let st = entry.status.lock().map(|g| g.state).unwrap_or(DlState::Cancelled);
-            if st == DlState::Paused && !paused_flag && !active {
+            let wants_run = matches!(st, DlState::Queued)
+                || (st == DlState::Paused && !entry.spec.slug.is_empty());
+            if wants_run && !paused_flag && !active {
                 to_start.push(entry.clone());
             }
         }
         for entry in to_start {
-            let repaint: download::Repaint = {
-                let ctx = self.ctx.clone();
-                Arc::new(move || ctx.request_repaint())
-            };
-            download::spawn((*entry).clone(), repaint);
+            self.start_entry(&entry);
         }
+        self.tick_installs();
     }
 
     // --- top bar -----------------------------------------------------------------------
@@ -1376,8 +2001,8 @@ impl App {
             vec2(search_w, 34.0),
         );
         if field_rect.left() > area.left() + PAD + 150.0 {
-            p.rect_filled(field_rect, 0.0, c.surface2);
-            p.rect_stroke(field_rect, 0.0, Stroke::new(1.0, Color32::from_rgb(0x2a, 0x2a, 0x2a)));
+            p.rect_filled(field_rect, 8.0, c.surface2);
+            p.rect_stroke(field_rect, 8.0, Stroke::new(1.0, c.line));
             let icon_rect = Rect::from_center_size(pos2(field_rect.right() - 18.0, field_rect.center().y), vec2(18.0, 18.0));
             let edit_rect = Rect::from_min_max(field_rect.min, pos2(field_rect.right() - 34.0, field_rect.bottom()));
             let resp = ui.put(
@@ -1435,7 +2060,7 @@ impl App {
             let resp = ui.interact(rect, egui::Id::new(("docknav", i)), Sense::click());
             let hovered = resp.hovered();
             if active || hovered { p.rect_filled(rect, 0.0, c.surface2); }
-            if active { p.rect_filled(Rect::from_min_size(pos2(rect.left(), rect.top() + 6.0), vec2(2.0, rect.height() - 12.0)), 0.0, c.accent); }
+            if active { p.rect_filled(Rect::from_min_size(pos2(rect.left(), rect.top() + 6.0), vec2(3.0, rect.height() - 12.0)), 2.0, c.accent); }
             let fg = if active { c.accent } else if hovered { c.title } else { c.muted };
             let ic_sz = 20.0;
             let ir = Rect::from_min_size(pos2(rect.center().x - ic_sz / 2.0, rect.top() + 9.0), vec2(ic_sz, ic_sz));
@@ -1679,7 +2304,7 @@ impl App {
 
     // --- detail screen -----------------------------------------------------------------
 
-    fn draw_detail(&mut self, ui: &egui::Ui, content: Rect) {
+    fn draw_detail(&mut self, ui: &mut egui::Ui, content: Rect) {
         let pal = self.pal.clone();
         let p = ui.painter().with_clip_rect(content);
         let base = self.cfg.base_url.clone();
@@ -1820,6 +2445,28 @@ impl App {
             open_url(&url);
         }
         iy += 46.0;
+
+        // One-click install (smallest part set) and wishlist
+        let choice_opt = install::least_size(&detail);
+        let is_game = detail.kind == "game" || detail.kind_label.contains("بازی");
+        let b_inst = Rect::from_min_size(pos2(right - 244.0, iy), vec2(244.0, 38.0));
+        let inst_label = if is_game { "نصب یک‌کلیکی (کم‌حجم‌ترین)" } else { "نصب روی بازی (با پشتیبان)" };
+        if button(ui, &p, clip, b_inst, inst_label, Some("download"), BtnStyle::Primary, &pal, &self.icons, "detail_install") {
+            self.begin_install(&detail, if is_game { 1 } else { 2 });
+        }
+        let in_wish = self.wishlist.iter().any(|w| w.slug == detail.slug);
+        let b_wish = Rect::from_min_size(pos2(b_inst.left() - 12.0 - 124.0, iy), vec2(124.0, 38.0));
+        if button(ui, &p, clip, b_wish, if in_wish { "در ویش‌لیست" } else { "ویش‌لیست" }, Some("bookmark"), BtnStyle::Ghost, &pal, &self.icons, "detail_wish") {
+            self.toggle_wish_from_detail(&detail);
+        }
+        if let Some(ch) = &choice_opt {
+            let mut info = format!("کم‌حجم‌ترین: {} · {} پارت", ch.label, ch.parts.len());
+            if let Some(sz) = ch.size_bytes {
+                info.push_str(&format!(" · {}", download::human_size(sz)));
+            }
+            ft(&p, pos2(left, iy + 12.0), Align2::LEFT_TOP, &info, 11.5, pal.muted);
+        }
+        iy += 50.0;
         y = (y + cover_h).max(iy) + 16.0;
         if !cover_rect.intersects(clip) {
             y = y.max(iy);
@@ -1902,6 +2549,39 @@ impl App {
                 my += 12.0;
             }
             y = my + 10.0;
+        }
+
+        // News & updates (اخبار و تغییرات)
+        if self.updates_loading && self.updates.is_empty() {
+            ft(&p, pos2(right, y), Align2::RIGHT_TOP, "در حال خواندن اخبار و آپدیت‌ها...", 12.0, pal.muted);
+            y += 24.0;
+        } else if !self.updates.is_empty() {
+            ft(&p, pos2(right, y), Align2::RIGHT_TOP, "اخبار و آپدیت‌ها", 16.0, pal.title);
+            y += 28.0;
+            for up in self.updates.iter().take(5) {
+                let mut head = up.version.trim().to_string();
+                if !up.title.trim().is_empty() {
+                    if !head.is_empty() {
+                        head.push_str(" · ");
+                    }
+                    head.push_str(up.title.trim());
+                }
+                if head.is_empty() {
+                    head = "آپدیت".to_string();
+                }
+                let date_short: String = up.date.chars().take(10).collect();
+                ft(&p, pos2(right, y), Align2::RIGHT_TOP, &head, 12.5, pal.title);
+                if !date_short.is_empty() {
+                    ft(&p, pos2(left, y), Align2::LEFT_TOP, &date_short, 10.5, pal.faint);
+                }
+                y += 20.0;
+                let body: String = up.body.chars().take(280).collect();
+                if !body.trim().is_empty() {
+                    y += paragraph(&p, clip, pos2(left, y), width, &body, 12.0, pal.muted) + 8.0;
+                }
+                y += 6.0;
+            }
+            y += 6.0;
         }
 
         // Downloads
@@ -2033,6 +2713,66 @@ impl App {
             y += 26.0;
         }
 
+        // Reviews & rating
+        y += 10.0;
+        ft(&p, pos2(right, y), Align2::RIGHT_TOP, "نظرها و امتیاز", 16.0, pal.title);
+        y += 28.0;
+        if detail.rating_count > 0 {
+            ft(&p, pos2(right, y), Align2::RIGHT_TOP, &format!("میانگین {:.1} از 5 ({} رای)", detail.rating_avg, detail.rating_count), 12.0, pal.muted);
+            y += 22.0;
+        }
+        let logged_rev = !self.cfg.cookie.is_empty() || !self.cfg.token.is_empty();
+        if logged_rev {
+            let mut rx = right;
+            for star in 1..=5i64 {
+                let r = Rect::from_min_size(pos2(rx - 34.0, y), vec2(32.0, 28.0));
+                rx -= 36.0;
+                let active = self.rating_value == star;
+                if button(ui, &p, clip, r, &format!("{}", star), None, if active { BtnStyle::Primary } else { BtnStyle::Ghost }, &pal, &self.icons, ("star_rate", star)) {
+                    self.rating_value = star;
+                }
+            }
+            if self.rating_value > 0 {
+                let rb = Rect::from_min_size(pos2(rx - 96.0, y), vec2(92.0, 28.0));
+                if button(ui, &p, clip, rb, "ثبت امتیاز", None, BtnStyle::Ghost, &pal, &self.icons, "rate_send") {
+                    let v = self.rating_value;
+                    self.post_rating(v);
+                }
+            }
+            y += 36.0;
+            let input_w = (width - 124.0).max(120.0);
+            let inp = Rect::from_min_size(pos2(left + 124.0, y), vec2(input_w, 32.0));
+            ui.put(inp, egui::TextEdit::singleline(&mut self.comment_input).desired_width(input_w).hint_text(fa("نظرت را بنویس...")));
+            let send = Rect::from_min_size(pos2(left, y), vec2(112.0, 32.0));
+            let label = if self.post_busy { "در حال ارسال..." } else { "ارسال نظر" };
+            if button(ui, &p, clip, send, label, None, BtnStyle::Primary, &pal, &self.icons, "comment_send") {
+                self.post_comment();
+            }
+            y += 42.0;
+        } else {
+            ft(&p, pos2(right, y), Align2::RIGHT_TOP, "برای امتیاز و نظر، از بخش حساب وارد شو.", 12.0, pal.muted);
+            y += 26.0;
+        }
+        if self.comments_loading && self.comments.items.is_empty() {
+            ft(&p, pos2(right, y), Align2::RIGHT_TOP, "در حال خواندن نظرها...", 12.0, pal.muted);
+            y += 24.0;
+        }
+        for c in self.comments.items.iter().take(6) {
+            let mut head = c.author.clone();
+            if c.rating > 0 {
+                head.push_str(&format!("  ·  {} از 5", c.rating));
+            }
+            ft(&p, pos2(right, y), Align2::RIGHT_TOP, &head, 12.0, pal.accent);
+            y += 18.0;
+            let body: String = c.body.chars().take(300).collect();
+            y += paragraph(&p, clip, pos2(left, y), width, &body, 12.0, pal.text) + 8.0;
+            y += 6.0;
+        }
+        if !self.comments_loading && self.comments.items.is_empty() {
+            ft(&p, pos2(right, y), Align2::RIGHT_TOP, "هنوز نظری ثبت نشده.", 12.0, pal.muted);
+            y += 24.0;
+        }
+
         self.content_height = (y + self.scroll - content.top() + PAD).max(0.0);
     }
 
@@ -2048,10 +2788,11 @@ impl App {
         let mut y = content.top() + PAD - self.scroll;
 
         // Tabs (right to left)
-        let tabs: [(&str, LibTab); 3] = [
+        let tabs: [(&str, LibTab); 4] = [
             ("در حال دانلود", LibTab::Downloading),
             ("نصب شده", LibTab::Installed),
             ("محبوب ها", LibTab::Favourites),
+            ("ویش‌لیست", LibTab::Wishlist),
         ];
         let mut tx = right;
         for (i, (label, tab)) in tabs.iter().enumerate() {
@@ -2163,6 +2904,52 @@ impl App {
                 if let Some((key, act)) = action {
                     self.handle_dl_action(key, act);
                 }
+                // One-click install jobs (download all parts -> extract/crack or backup+copy)
+                let jobs: Vec<InstallJob> = self.install_jobs.clone();
+                for job in &jobs {
+                    let row_h = 82.0;
+                    let row = Rect::from_min_size(pos2(left, y), vec2(width, row_h));
+                    if row.bottom() > clip.top() && row.top() < clip.bottom() {
+                        p.rect_filled(row, 6.0, pal.surface);
+                        ellipsis_line(&p, Rect::from_min_size(pos2(left + 150.0, y + 8.0), vec2((width - 170.0).max(120.0), 22.0)), &job.title, 13.5, pal.title, Align2::RIGHT_TOP);
+                        let (phase_txt, col) = match job.phase {
+                            0 => ("در حال دانلود برای نصب", pal.muted),
+                            1 => ("در حال استخراج و نصب", pal.muted),
+                            2 => ("نصب شد", pal.accent),
+                            _ => ("خطا", Color32::from_rgb(255, 140, 140)),
+                        };
+                        ft(&p, pos2(right - 14.0, y + 32.0), Align2::RIGHT_TOP, phase_txt, 11.5, col);
+                        ellipsis_line(&p, Rect::from_min_size(pos2(left + 150.0, y + 32.0), vec2((width - 190.0).max(100.0), 18.0)), &job.message, 11.0, pal.muted, Align2::RIGHT_CENTER);
+                        let mut frac = 0.0f32;
+                        if job.phase == 0 {
+                            let mut t = 0u64;
+                            let mut d = 0u64;
+                            for k in &job.keys {
+                                if let Some(e) = self.downloads.iter().find(|e| e.key == *k) {
+                                    let st = e.status.lock().map(|g| g.clone()).unwrap_or_default();
+                                    t += st.total;
+                                    d += st.done;
+                                }
+                            }
+                            if t > 0 {
+                                frac = d as f32 / t as f32;
+                            }
+                        } else if job.phase == 1 {
+                            frac = 0.5;
+                        } else if job.phase == 2 {
+                            frac = 1.0;
+                        }
+                        let bar = Rect::from_min_size(pos2(left + 14.0, row.bottom() - 12.0), vec2((width - 28.0).max(40.0), 5.0));
+                        progress_bar(&p, bar, frac, &pal);
+                        if job.phase >= 2 {
+                            let rb = Rect::from_min_size(pos2(left + 8.0, y + 10.0), vec2(84.0, 30.0));
+                            if button(ui, &p, clip, rb, "حذف", Some("trash"), BtnStyle::Ghost, &pal, &self.icons, ("job_rm", job.id)) {
+                                self.install_jobs.retain(|j| j.id != job.id);
+                            }
+                        }
+                    }
+                    y += row_h + 10.0;
+                }
             }
             LibTab::Installed => {
                 let scan_label = if self.scan_busy { "در حال بررسی..." } else { "بازی های دانلودشده را پیدا کن" };
@@ -2201,6 +2988,7 @@ impl App {
                 }
                 let mut remove: Option<String> = None;
                 let mut open: Option<String> = None;
+                let mut restore: Option<String> = None;
                 for (_key, title, group) in &groups {
                     let has_editions = group.len() > 1
                         || group.iter().any(|i| !i.version.trim().is_empty() || !i.crack.trim().is_empty());
@@ -2212,10 +3000,16 @@ impl App {
                             self.icons.draw(&p, kind_icon(&it.kind_label), Rect::from_min_size(pos2(right - 34.0, y + 18.0), vec2(20.0, 20.0)), pal.faint);
                             ellipsis_line(&p, Rect::from_min_size(pos2(left + 220.0, y + 8.0), vec2(width - 264.0, 22.0)), title, 13.5, pal.title, Align2::RIGHT_TOP);
                             ellipsis_line(&p, Rect::from_min_size(pos2(left + 220.0, y + 34.0), vec2(width - 264.0, 18.0)), &it.path, 11.0, pal.muted, Align2::RIGHT_TOP);
-                            if button(ui, &p, clip, Rect::from_min_size(pos2(left + 94.0, y + 16.0), vec2(104.0, 32.0)), "باز کردن پوشه", Some("folder"), BtnStyle::Ghost, &pal, &self.icons, ("inst_open", &it.path)) {
+                            let has_bak = !it.backup.is_empty();
+                            let open_x = left + if has_bak { 124.0 } else { 94.0 };
+                            if button(ui, &p, clip, Rect::from_min_size(pos2(open_x, y + 16.0), vec2(104.0, 32.0)), "باز کردن پوشه", Some("folder"), BtnStyle::Ghost, &pal, &self.icons, ("inst_open", &it.path)) {
                                 open = Some(it.path.clone());
                             }
-                            if button(ui, &p, clip, Rect::from_min_size(pos2(left + 12.0, y + 16.0), vec2(76.0, 32.0)), "حذف", Some("trash"), BtnStyle::Ghost, &pal, &self.icons, ("inst_remove", &it.path)) {
+                            if has_bak {
+                                if button(ui, &p, clip, Rect::from_min_size(pos2(left + 12.0, y + 16.0), vec2(106.0, 32.0)), "بازگردانی پشتیبان", Some("clock"), BtnStyle::Ghost, &pal, &self.icons, ("inst_restore", &it.path)) {
+                                    restore = Some(it.backup.clone());
+                                }
+                            } else if button(ui, &p, clip, Rect::from_min_size(pos2(left + 12.0, y + 16.0), vec2(76.0, 32.0)), "حذف", Some("trash"), BtnStyle::Ghost, &pal, &self.icons, ("inst_remove", &it.path)) {
                                 remove = Some(it.path.clone());
                             }
                         }
@@ -2247,10 +3041,16 @@ impl App {
                                 ft(&p, badge.center(), Align2::CENTER_CENTER, &it.crack, 11.0, pal.accent);
                             }
                             ellipsis_line(&p, Rect::from_min_size(pos2(left + 220.0, y + 34.0), vec2(width - 264.0, 16.0)), &it.path, 10.5, pal.muted, Align2::RIGHT_TOP);
-                            if button(ui, &p, clip, Rect::from_min_size(pos2(left + 94.0, y + 12.0), vec2(104.0, 32.0)), "باز کردن پوشه", Some("folder"), BtnStyle::Ghost, &pal, &self.icons, ("inst_open", &it.path)) {
+                            let has_bak = !it.backup.is_empty();
+                            let open_x = left + if has_bak { 124.0 } else { 94.0 };
+                            if button(ui, &p, clip, Rect::from_min_size(pos2(open_x, y + 12.0), vec2(104.0, 32.0)), "باز کردن پوشه", Some("folder"), BtnStyle::Ghost, &pal, &self.icons, ("inst_open", &it.path)) {
                                 open = Some(it.path.clone());
                             }
-                            if button(ui, &p, clip, Rect::from_min_size(pos2(left + 12.0, y + 12.0), vec2(76.0, 32.0)), "حذف", Some("trash"), BtnStyle::Ghost, &pal, &self.icons, ("inst_remove", &it.path)) {
+                            if has_bak {
+                                if button(ui, &p, clip, Rect::from_min_size(pos2(left + 12.0, y + 12.0), vec2(106.0, 32.0)), "بازگردانی پشتیبان", Some("clock"), BtnStyle::Ghost, &pal, &self.icons, ("inst_restore", &it.path)) {
+                                    restore = Some(it.backup.clone());
+                                }
+                            } else if button(ui, &p, clip, Rect::from_min_size(pos2(left + 12.0, y + 12.0), vec2(76.0, 32.0)), "حذف", Some("trash"), BtnStyle::Ghost, &pal, &self.icons, ("inst_remove", &it.path)) {
                                 remove = Some(it.path.clone());
                             }
                         }
@@ -2264,6 +3064,15 @@ impl App {
                 if let Some(pth) = remove {
                     self.installed.retain(|i| i.path != pth);
                     store::save_installed(&self.installed);
+                }
+                if let Some(bpath) = restore {
+                    let tx = self.tx.clone();
+                    let ctx = self.ctx.clone();
+                    std::thread::spawn(move || {
+                        let res = install::restore_backup(Path::new(&bpath));
+                        let _ = tx.send(Msg::Restore(res, bpath));
+                        ctx.request_repaint();
+                    });
                 }
             }
             LibTab::Favourites => {
@@ -2316,6 +3125,54 @@ impl App {
                 }
                 let _ = base;
             }
+            LibTab::Wishlist => {
+                let items: Vec<store::WishItem> = self.wishlist.clone();
+                if items.is_empty() {
+                    ft(&p, pos2(right, y), Align2::RIGHT_TOP, "ویش‌لیست خالی است؛ از صفحه هر آیتم آن را اضافه کن.", 14.0, pal.muted);
+                    y += 30.0;
+                }
+                let cw = CARD_W;
+                let ch = CARD_H;
+                let gap = 12.0;
+                let cols = (((width + gap) / (cw + gap)).floor() as usize).max(1);
+                let mut remove_slug: Option<String> = None;
+                let mut open_id: Option<i64> = None;
+                for chunk in items.chunks(cols) {
+                    if y + ch > clip.top() && y < clip.bottom() {
+                        for (i, wish) in chunk.iter().enumerate() {
+                            let x = right - cw - (i as f32) * (cw + gap);
+                            let rect = Rect::from_min_size(pos2(x, y), vec2(cw, ch));
+                            self.covers.want(&wish.cover);
+                            let cover_h = (cw * 1.5).min(ch - 44.0);
+                            let cover_rect = Rect::from_min_size(rect.min, vec2(cw, cover_h));
+                            p.rect_filled(cover_rect, 6.0, pal.surface2);
+                            self.covers.paint_cover(&p, &wish.cover, cover_rect);
+                            ellipsis_line(&p, Rect::from_min_size(pos2(rect.left(), cover_rect.bottom() + 8.0), vec2(cw, 19.0)), &wish.title, 13.0, pal.title, Align2::RIGHT_TOP);
+                            ellipsis_line(&p, Rect::from_min_size(pos2(rect.left(), cover_rect.bottom() + 30.0), vec2(cw, 17.0)), &wish.kind_label, 11.0, pal.accent, Align2::RIGHT_TOP);
+                            let resp = ui.interact(rect, egui::Id::new(("wishcard", wish.slug.clone())), Sense::click());
+                            if resp.clicked() {
+                                open_id = Some(wish.id);
+                            }
+                            let xr = Rect::from_min_size(pos2(rect.left() + 6.0, rect.top() + 6.0), vec2(24.0, 24.0));
+                            let xresp = ui.interact(xr, egui::Id::new(("wishremove", wish.slug.clone())), Sense::click());
+                            p.rect_filled(xr, 4.0, if xresp.hovered() { Color32::from_rgb(0x3a, 0x18, 0x18) } else { pal.surface2 });
+                            self.icons.draw(&p, "x", Rect::from_center_size(xr.center(), vec2(12.0, 12.0)), pal.text);
+                            if xresp.clicked() {
+                                remove_slug = Some(wish.slug.clone());
+                            }
+                        }
+                    }
+                    y += ch + gap;
+                }
+                if let Some(slug) = remove_slug {
+                    self.wishlist.retain(|w| w.slug != slug);
+                    store::save_wishlist(&self.wishlist);
+                }
+                if let Some(id) = open_id {
+                    self.open_detail(id);
+                    return;
+                }
+            }
         }
 
         self.content_height = (y + self.scroll - content.top() + PAD).max(0.0);
@@ -2354,11 +3211,7 @@ impl App {
                 entry.flags.paused.store(false, std::sync::atomic::Ordering::SeqCst);
                 entry.flags.cancelled.store(false, std::sync::atomic::Ordering::SeqCst);
                 if !entry.flags.active.load(std::sync::atomic::Ordering::SeqCst) {
-                    let repaint: download::Repaint = {
-                        let ctx = self.ctx.clone();
-                        Arc::new(move || ctx.request_repaint())
-                    };
-                    download::spawn((*entry).clone(), repaint);
+                    self.start_entry(&entry);
                 }
                 self.persist_queue();
             }
@@ -2421,6 +3274,26 @@ impl App {
                 self.logout();
             }
             y += 54.0;
+            let links_line = format!(
+                "حساب واحد ریترو · GitHub: {}  ·  Steam: {}",
+                if user.github_linked {
+                    if user.github_username.is_empty() { "وصل".to_string() } else { format!("@{}", user.github_username) }
+                } else {
+                    "وصل نیست".to_string()
+                },
+                if user.steam_linked {
+                    if user.steam_persona.is_empty() { "وصل".to_string() } else { user.steam_persona.clone() }
+                } else {
+                    "وصل نیست".to_string()
+                }
+            );
+            ft(&p, pos2(right, y), Align2::RIGHT_TOP, &links_line, 12.0, pal.text);
+            y += 24.0;
+            let gl = Rect::from_min_size(pos2(right - 250.0, y), vec2(250.0, 32.0));
+            if button(ui, &p, clip, gl, "اتصال GitHub و Steam در سایت", Some("external"), BtnStyle::Ghost, &pal, &self.icons, "acc_link") {
+                open_url(&format!("{}/auth", self.cfg.base_url.trim_end_matches('/')));
+            }
+            y += 42.0;
             if !self.ach_note.is_empty() {
                 ft(&p, pos2(right, y), Align2::RIGHT_TOP, &self.ach_note, 12.0, pal.muted);
                 y += 22.0;
@@ -2465,6 +3338,15 @@ impl App {
                 y += 24.0;
             }
             y += 44.0;
+            let gh = Rect::from_min_size(pos2(right - 190.0, y), vec2(190.0, 34.0));
+            if button(ui, &p, clip, gh, "ورود با GitHub", Some("external"), BtnStyle::Ghost, &pal, &self.icons, "acc_gh") {
+                open_url(&format!("{}/auth", self.cfg.base_url.trim_end_matches('/')));
+            }
+            let st = Rect::from_min_size(pos2(gh.left() - 12.0 - 190.0, y), vec2(190.0, 34.0));
+            if button(ui, &p, clip, st, "ورود با Steam", Some("external"), BtnStyle::Ghost, &pal, &self.icons, "acc_steam") {
+                open_url(&format!("{}/auth", self.cfg.base_url.trim_end_matches('/')));
+            }
+            y += 42.0;
             let site = Rect::from_min_size(pos2(right - 190.0, y), vec2(190.0, 34.0));
             if button(ui, &p, clip, site, "باز کردن ritrohub.ir", Some("external"), BtnStyle::Ghost, &pal, &self.icons, "acc_site") {
                 open_url(&self.cfg.base_url);
@@ -2651,7 +3533,10 @@ fn card_clicked(
     // Site SteamCard look: a #121212 block, sharp corners, a 2:3 cover on top, title and
     // meta lines under it, no border or shadow.
     let bg = if hovered { mix(pal.surface2, pal.title, 0.055) } else { pal.surface2 };
-    cp.rect_filled(rect, 0.0, bg);
+    cp.rect_filled(rect, 8.0, bg);
+    if hovered {
+        cp.rect_stroke(rect, 8.0, Stroke::new(1.0, pal.line));
+    }
     let cover_h = (rect.width() * 1.5).min(rect.height() - 44.0).max(40.0);
     let cover_rect = Rect::from_min_size(rect.min, vec2(rect.width(), cover_h));
     cp.rect_filled(cover_rect, 0.0, pal.bg);
@@ -2817,7 +3702,8 @@ impl eframe::App for App {
                 .map(|g| matches!(g.state, DlState::Running | DlState::Queued | DlState::Extracting))
                 .unwrap_or(false)
         });
-        if active {
+        let installing = self.install_jobs.iter().any(|j| j.phase <= 1);
+        if active || installing {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
     }

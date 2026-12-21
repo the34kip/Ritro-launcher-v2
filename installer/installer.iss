@@ -11,7 +11,7 @@
 ; Auto-update hook (read by the app / a future updater):
 ;   - Uninstall metadata: DisplayName, DisplayVersion, Publisher, URLUpdateInfo
 ;   - {app}\update.json and HKA\Software\RitroHub\Ritro Launcher (Version, UpdateUrl)
-;   - Update check URL: https://api.github.com/repos/the34kip/Ritro-launcher-v2/releases/latest
+;   - Update check: lists https://api.github.com/repos/the34kip/Ritro-launcher-v2/releases and picks the newest launcher-v* tag
 ;     (human page: https://github.com/the34kip/Ritro-launcher-v2/releases/latest)
 
 #ifndef MyAppVersion
@@ -26,7 +26,7 @@
 #define MyAppURL "https://ritrohub.ir"
 #define MyAppSupportURL "https://ritrohub.ir"
 #define MyAppUpdatesPage "https://github.com/the34kip/Ritro-launcher-v2/releases/latest"
-#define MyAppUpdatesAPI "https://api.github.com/repos/the34kip/Ritro-launcher-v2/releases/latest"
+#define MyAppUpdatesAPI "https://api.github.com/repos/the34kip/Ritro-launcher-v2/releases?per_page=100"
 #define MyAppExeName "ritro-launcher.exe"
 #define MyAppIcon "..\assets\icon.ico"
 

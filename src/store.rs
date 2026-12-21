@@ -27,6 +27,9 @@ pub struct Config {
     /// files have no field (0).
     #[serde(default)]
     pub accent_version: u8,
+    /// How many parts download at the same time (default 3).
+    #[serde(default = "default_parallel")]
+    pub parallel_downloads: u8,
 }
 
 fn default_base() -> String {
@@ -37,6 +40,9 @@ fn default_accent() -> String {
 }
 fn default_true() -> bool {
     true
+}
+fn default_parallel() -> u8 {
+    3
 }
 
 pub fn app_data_dir() -> PathBuf {
@@ -102,6 +108,7 @@ impl Default for Config {
             token: String::new(),
             username: String::new(),
             accent_version: 2,
+            parallel_downloads: default_parallel(),
         }
     }
 }
@@ -117,6 +124,9 @@ fn installed_file() -> PathBuf {
 }
 fn queue_file() -> PathBuf {
     app_data_dir().join("queue.json")
+}
+fn wish_file() -> PathBuf {
+    app_data_dir().join("wishlist.json")
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: PathBuf) -> Option<T> {
@@ -194,6 +204,12 @@ pub struct InstalledItem {
     /// Goldberg, OnlineFix, ElAmigos, FitGirl. Empty when none shows in the name.
     #[serde(default)]
     pub crack: String,
+    /// Listing kind (game / mod / localization / tool).
+    #[serde(default)]
+    pub kind: String,
+    /// Backup folder for a mod/فارسی‌ساز install, empty for game installs.
+    #[serde(default)]
+    pub backup: String,
 }
 
 pub fn load_installed() -> Vec<InstalledItem> {
@@ -201,6 +217,27 @@ pub fn load_installed() -> Vec<InstalledItem> {
 }
 pub fn save_installed(items: &[InstalledItem]) {
     write_json(installed_file(), &items.to_vec());
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct WishItem {
+    #[serde(default)]
+    pub id: i64,
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub kind_label: String,
+    #[serde(default)]
+    pub cover: String,
+}
+
+pub fn load_wishlist() -> Vec<WishItem> {
+    read_json::<Vec<WishItem>>(wish_file()).unwrap_or_default()
+}
+pub fn save_wishlist(items: &[WishItem]) {
+    write_json(wish_file(), &items.to_vec());
 }
 
 pub fn load_queue<T: for<'de> Deserialize<'de>>() -> Vec<T> {
