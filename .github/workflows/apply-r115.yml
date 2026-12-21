@@ -1,0 +1,37 @@
+name: apply-r115
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Apply r115 port archive
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/port.tar.gz "https://github.com/the34kip/Ritro-launcher-v2/releases/download/source-r115/launcher-r115-port.tar.gz"
+          tar -xzf /tmp/port.tar.gz -C .
+          git config user.name "pally-sync"
+          git config user.email "pally-sync@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "no source changes"
+            exit 0
+          fi
+          git commit -m "launcher: port r115 source to public repo (install, public-repo update check)"
+          for a in 1 2 3 4 5; do
+            if git pull --rebase origin main && git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "push attempt $a failed, retrying"
+            sleep 5
+          done
+          exit 1
