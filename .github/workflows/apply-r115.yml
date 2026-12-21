@@ -19,6 +19,7 @@ jobs:
           set -euo pipefail
           curl -fsSL -o /tmp/port.tar.gz "https://github.com/the34kip/Ritro-launcher-v2/releases/download/source-r115/launcher-r115-port.tar.gz"
           tar -xzf /tmp/port.tar.gz -C .
+          git checkout -- .github/workflows/build-launcher.yml
           git config user.name "pally-sync"
           git config user.email "pally-sync@users.noreply.github.com"
           git add -A
