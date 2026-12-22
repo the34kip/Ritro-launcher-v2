@@ -391,6 +391,9 @@ pub struct Detail {
     pub size_label: String,
     pub format: String,
     pub publisher: String,
+    /// Steam App ID when the listing came from Steam (release 117, Steam backup restore);
+    /// 0 when none.
+    pub steam_appid: i64,
     pub requirements_min: String,
     pub requirements_recommended: String,
     pub archive_password: String,
@@ -442,6 +445,19 @@ pub fn parse_detail(v: &Value) -> Detail {
             });
         }
     }
+    let steam_appid = {
+        let block = v.get("steam").or_else(|| l.get("steam"));
+        let from_block = block
+            .and_then(|s| s.get("appid"))
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0);
+        if from_block > 0 {
+            from_block
+        } else {
+            let raw = l.get("steam_appid").and_then(|x| x.as_i64()).unwrap_or(0);
+            if raw > 0 { raw } else { 0 }
+        }
+    };
     Detail {
         id: vi(l, "id"),
         slug: vs(l, "slug"),
@@ -465,6 +481,7 @@ pub fn parse_detail(v: &Value) -> Detail {
         size_label: vs(l, "file_size_label"),
         format: vs(l, "file_format"),
         publisher: vs(l, "publisher"),
+        steam_appid,
         requirements_min: vs(l, "requirements_min"),
         requirements_recommended: vs(l, "requirements_recommended"),
         archive_password: vs(l, "archive_password"),

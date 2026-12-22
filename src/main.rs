@@ -7,7 +7,9 @@ mod covers;
 mod detect;
 mod download;
 mod install;
+mod library;
 mod shaping;
+mod steam;
 mod store;
 
 use api::{ApiClient, Card, Detail, FeedData, Part, UserInfo};
@@ -485,6 +487,8 @@ struct InstallJob {
     staging: String,
     password: String,
     keys: Vec<u64>,
+    /// Steam App ID for a «نصب در استیم» job (mode 3); 0 otherwise.
+    steam_appid: i64,
 }
 
 enum Msg {
@@ -581,6 +585,10 @@ struct App {
     // library
     favs: Vec<store::FavItem>,
     installed: Vec<store::InstalledItem>,
+    playtime: Vec<library::PlayRecord>,
+    running: Vec<library::RunningGame>,
+    lib_query: String,
+    lib_sort: u8,
     downloads: Vec<Arc<DlEntry>>,
     next_key: u64,
     scan_busy: bool,
@@ -683,6 +691,10 @@ impl App {
             ach_note: String::new(),
             favs: store::load_favs(),
             installed: store::load_installed(),
+            playtime: library::load_playtime(),
+            running: Vec::new(),
+            lib_query: String::new(),
+            lib_sort: 0,
             downloads: Vec::new(),
             next_key: 1,
             scan_busy: false,
@@ -1105,6 +1117,80 @@ impl App {
         });
     }
 
+    /// Start a «نصب در استیم» job (mode 3): download the Steam Backup edition's parts
+    /// into a staging folder, then restore them into the user's Steam library with a
+    /// valid appmanifest. No folder picker: Steam and a library with free space are found
+    /// automatically.
+    fn begin_steam_install(&mut self, detail: &Detail, choice: install::Choice) {
+        if detail.steam_appid <= 0 {
+            self.say("این بازی Steam App ID ندارد؛ نصب در استیم ممکن نیست.");
+            return;
+        }
+        if choice.parts.is_empty() {
+            self.say("لینک دانلودی برای بکاپ استیم ثبت نشده است.");
+            return;
+        }
+        if choice.parts.iter().any(|(_, p)| p.hosted)
+            && self.cfg.cookie.is_empty()
+            && self.cfg.token.is_empty()
+        {
+            self.say("این فایل روی سرور ریترو است؛ اول از بخش حساب وارد شو.");
+            return;
+        }
+        self.job_seq += 1;
+        let job_id = self.job_seq;
+        let ed_tag = choice
+            .edition_id
+            .map(|e| format!("ed{}", e))
+            .unwrap_or_else(|| "base".to_string());
+        let staging = PathBuf::from(&self.cfg.download_dir)
+            .join("_staging")
+            .join(format!("{}-{}-{}", download::sanitize(&detail.slug), ed_tag, job_id));
+        let _ = std::fs::create_dir_all(&staging);
+        let staging_s = staging.to_string_lossy().to_string();
+        let mut keys: Vec<u64> = Vec::new();
+        for (part_no, part) in choice.parts.clone() {
+            if let Some(k) = self.queue_part_at(detail, part_no, choice.edition_id, &part, &staging_s, false) {
+                keys.push(k);
+            }
+        }
+        if keys.is_empty() {
+            self.say("هیچ پارتی برای دانلود آماده نشد.");
+            return;
+        }
+        let ed_password = detail
+            .editions
+            .iter()
+            .find(|e| Some(e.id) == choice.edition_id)
+            .map(|e| e.archive_password.clone())
+            .unwrap_or_default();
+        let password = if ed_password.trim().is_empty() {
+            detail.archive_password.clone()
+        } else {
+            ed_password
+        };
+        let cover = api::abs_url(&self.cfg.base_url, &detail.cover);
+        self.install_jobs.push(InstallJob {
+            id: job_id,
+            title: detail.title.clone(),
+            kind_label: detail.kind_label.clone(),
+            slug: detail.slug.clone(),
+            listing_id: detail.id,
+            detail_kind: detail.kind.clone(),
+            cover,
+            mode: 3,
+            phase: 0,
+            message: format!("دانلود بکاپ استیم ({})", choice.label),
+            target: String::new(),
+            backup: String::new(),
+            staging: staging_s,
+            password,
+            keys,
+            steam_appid: detail.steam_appid,
+        });
+        self.say(&format!("نصب «{}» در استیم شروع شد.", detail.title));
+    }
+
     fn start_pending_install(&mut self, target: String, pending: PendingInstall) {
         self.job_seq += 1;
         let job_id = self.job_seq;
@@ -1161,6 +1247,7 @@ impl App {
             staging: staging_s,
             password: pending.password.clone(),
             keys,
+            steam_appid: 0,
         });
         self.say(&format!("نصب «{}» شروع شد.", title));
     }
@@ -1218,7 +1305,11 @@ impl App {
             }
             if all_done {
                 job.phase = 1;
-                job.message = "در حال استخراج و نصب...".to_string();
+                job.message = if job.mode == 3 {
+                    "در حال استخراج بکاپ در استیم...".to_string()
+                } else {
+                    "در حال استخراج و نصب...".to_string()
+                };
                 to_start.push(job.clone());
             }
         }
@@ -1235,6 +1326,8 @@ impl App {
             let mode = job.mode;
             let slug = job.slug.clone();
             let id = job.id;
+            let title = job.title.clone();
+            let steam_appid = job.steam_appid;
             std::thread::spawn(move || {
                 let res = (|| -> Result<(String, String), String> {
                     if mode == 1 {
@@ -1249,6 +1342,27 @@ impl App {
                             format!("نصب شد ({} فایل)", n)
                         };
                         Ok((msg, String::new()))
+                    } else if mode == 3 {
+                        let info = steam::restore_backup_to_steam(
+                            &staging,
+                            &password,
+                            steam_appid,
+                            &title,
+                            &slug,
+                            0,
+                        )?;
+                        let crack_note = if info.crack_files > 0 {
+                            format!("، {} فایل کرک اعمال شد", info.crack_files)
+                        } else {
+                            String::new()
+                        };
+                        let msg = format!(
+                            "در استیم نصب شد: {} ({}{})",
+                            info.game_dir.to_string_lossy(),
+                            download::human_size(info.size),
+                            crack_note
+                        );
+                        Ok((msg, info.game_dir.to_string_lossy().to_string()))
                     } else {
                         let work = staging.join("_extracted");
                         let _ = std::fs::remove_dir_all(&work);
@@ -1870,24 +1984,36 @@ impl App {
                     if let Some(job) = job {
                         match res {
                             Ok((msg, backup)) => {
+                                let is_steam = job.mode == 3;
+                                let installed_path = if is_steam {
+                                    backup.clone()
+                                } else {
+                                    job.target.clone()
+                                };
+                                let saved_backup = if is_steam {
+                                    String::new()
+                                } else {
+                                    backup.clone()
+                                };
                                 if let Some(j) = self.install_jobs.iter_mut().find(|j| j.id == id) {
                                     j.phase = 2;
                                     j.message = msg.clone();
-                                    j.backup = backup.clone();
+                                    j.backup = saved_backup.clone();
                                 }
-                                let exists = self.installed.iter().any(|i| i.path == job.target && i.slug == job.slug);
+                                let exists = self.installed.iter().any(|i| i.path == installed_path && i.slug == job.slug);
                                 if !exists {
                                     self.installed.push(store::InstalledItem {
                                         id: job.listing_id,
                                         slug: job.slug.clone(),
                                         title: job.title.clone(),
                                         kind_label: job.kind_label.clone(),
-                                        path: job.target.clone(),
+                                        path: installed_path,
                                         file: String::new(),
                                         version: String::new(),
                                         crack: String::new(),
-                                        kind: job.detail_kind.clone(),
-                                        backup,
+                                        kind: if is_steam { "game".to_string() } else { job.detail_kind.clone() },
+                                        backup: saved_backup,
+                                        steam_appid: if is_steam { job.steam_appid } else { 0 },
                                     });
                                     store::save_installed(&self.installed);
                                 }
@@ -1938,6 +2064,7 @@ impl App {
                         crack: String::new(),
                         kind: String::new(),
                         backup: String::new(),
+                        steam_appid: 0,
                     });
                 }
             }
@@ -1965,6 +2092,30 @@ impl App {
         }
         for entry in to_start {
             self.start_entry(&entry);
+        }
+        // Release 116: a launched game that exited adds its session to the playtime record.
+        let now = library::now_unix();
+        let mut finished: Vec<library::RunningGame> = Vec::new();
+        let mut keep: Vec<library::RunningGame> = Vec::new();
+        for mut run in self.running.drain(..) {
+            let done = match run.child.try_wait() {
+                Ok(Some(_)) => true,
+                Ok(None) => false,
+                Err(_) => true,
+            };
+            if done {
+                finished.push(run);
+            } else {
+                keep.push(run);
+            }
+        }
+        self.running = keep;
+        if !finished.is_empty() {
+            for run in finished {
+                let secs = run.started.elapsed().as_secs();
+                library::add_playtime(&mut self.playtime, &run.path, &run.title, secs, now);
+            }
+            library::save_playtime(&self.playtime);
         }
         self.tick_installs();
     }
@@ -2466,6 +2617,26 @@ impl App {
             }
             ft(&p, pos2(left, iy + 12.0), Align2::LEFT_TOP, &info, 11.5, pal.muted);
         }
+        // Release 117: «نصب در استیم» when the game has a Steam App ID and a Steam Backup
+        // edition (its title/notes/format says بکاپ / Steam Backup / backup).
+        let steam_backup = if is_game && detail.steam_appid > 0 {
+            steam::best_backup_choice(&detail)
+        } else {
+            None
+        };
+        if let Some(bch) = &steam_backup {
+            let b_steam = Rect::from_min_size(pos2(right - 190.0, iy + 42.0), vec2(190.0, 38.0));
+            if button(ui, &p, clip, b_steam, "نصب در استیم", Some("download"), BtnStyle::Primary, &pal, &self.icons, "detail_steam") {
+                self.begin_steam_install(&detail, bch.clone());
+            }
+            let sinfo = format!(
+                "بکاپ استیم شناسایی شد · App ID {} · {} پارت",
+                detail.steam_appid,
+                bch.parts.len()
+            );
+            ft(&p, pos2(left, iy + 54.0), Align2::LEFT_TOP, &sinfo, 11.5, pal.muted);
+            iy += 48.0;
+        }
         iy += 50.0;
         y = (y + cover_h).max(iy) + 16.0;
         if !cover_rect.intersects(clip) {
@@ -2778,7 +2949,7 @@ impl App {
 
     // --- library screen ----------------------------------------------------------------
 
-    fn draw_library(&mut self, ui: &egui::Ui, content: Rect) {
+    fn draw_library(&mut self, ui: &mut egui::Ui, content: Rect) {
         let pal = self.pal.clone();
         let p = ui.painter().with_clip_rect(content);
         let left = content.left() + PAD;
@@ -2808,9 +2979,111 @@ impl App {
         }
         y += 50.0;
 
+        // Release 116: library search and sort, shared by installed, favourites and wishlist.
+        if self.lib_tab != LibTab::Downloading {
+            let search_w = (width * 0.34).clamp(180.0, 320.0);
+            let search_rect = Rect::from_min_size(pos2(right - search_w, y), vec2(search_w, 34.0));
+            p.rect_filled(search_rect, 0.0, pal.surface2);
+            p.rect_stroke(search_rect, 0.0, Stroke::new(1.0, Color32::from_rgb(0x2a, 0x2a, 0x2a)));
+            let edit_rect = Rect::from_min_max(search_rect.min, pos2(search_rect.right() - 30.0, search_rect.bottom()));
+            ui.put(
+                edit_rect.shrink2(vec2(8.0, 5.0)),
+                egui::TextEdit::singleline(&mut self.lib_query)
+                    .frame(false)
+                    .desired_width((edit_rect.width() - 16.0).max(40.0))
+                    .hint_text(fa("جستجو در کتابخانه")),
+            );
+            if !self.lib_query.is_empty() {
+                let clear_rect = Rect::from_center_size(pos2(search_rect.right() - 16.0, search_rect.center().y), vec2(16.0, 16.0));
+                let c_resp = ui.interact(clear_rect, egui::Id::new("lib_q_clear"), Sense::click());
+                self.icons.draw(&p, "x", clear_rect, if c_resp.hovered() { pal.accent } else { pal.muted });
+                if c_resp.clicked() {
+                    self.lib_query.clear();
+                }
+            }
+            let mut sx = search_rect.left() - 8.0;
+            let sort_labels = ["آخرین اجرا", "نام", "بیشترین بازی"];
+            for (i, label) in sort_labels.iter().enumerate() {
+                let w = 92.0;
+                let rect = Rect::from_min_size(pos2(sx - w, y), vec2(w, 34.0));
+                sx -= w + 6.0;
+                let active = self.lib_sort == (i as u8 + 1);
+                if button(ui, &p, clip, rect, label, None, if active { BtnStyle::Primary } else { BtnStyle::Ghost }, &pal, &self.icons, ("libsort", i)) {
+                    self.lib_sort = if active { 0 } else { i as u8 + 1 };
+                    self.scroll = 0.0;
+                    self.content_height = 0.0;
+                }
+            }
+            y += 44.0;
+        }
+
         match self.lib_tab {
             LibTab::Downloading => {
                 let entries: Vec<Arc<DlEntry>> = self.downloads.clone();
+                // Release 116: queue controls — pause all, resume all, clear finished.
+                let mut active_count = 0usize;
+                let mut paused_count = 0usize;
+                let mut finished_count = 0usize;
+                for entry in &entries {
+                    let st = entry.status.lock().map(|g| g.clone()).unwrap_or_default();
+                    match st.state {
+                        DlState::Running | DlState::Queued => active_count += 1,
+                        DlState::Paused | DlState::Failed => paused_count += 1,
+                        DlState::Done | DlState::Cancelled => finished_count += 1,
+                        _ => {}
+                    }
+                }
+                if !entries.is_empty() {
+                    let mut qx = right;
+                    if finished_count > 0 {
+                        let rect = Rect::from_min_size(pos2(qx - 160.0, y), vec2(160.0, 32.0));
+                        if button(ui, &p, clip, rect, "پاک کردن تمام شده ها", Some("trash"), BtnStyle::Ghost, &pal, &self.icons, "queue_clear_done") {
+                            self.downloads.retain(|e| {
+                                let st = e.status.lock().map(|g| g.state).unwrap_or(DlState::Cancelled);
+                                !matches!(st, DlState::Done | DlState::Cancelled)
+                            });
+                            self.persist_queue();
+                            self.say("دانلودهای تمام شده از لیست پاک شد.");
+                        }
+                        qx -= 166.0;
+                    }
+                    if paused_count > 0 {
+                        let rect = Rect::from_min_size(pos2(qx - 104.0, y), vec2(104.0, 32.0));
+                        if button(ui, &p, clip, rect, "ادامه همه", Some("play"), BtnStyle::Primary, &pal, &self.icons, "queue_resume_all") {
+                            for entry in &entries {
+                                let st = entry.status.lock().map(|g| g.state).unwrap_or(DlState::Cancelled);
+                                if matches!(st, DlState::Paused | DlState::Failed) {
+                                    entry.flags.paused.store(false, std::sync::atomic::Ordering::SeqCst);
+                                    entry.flags.cancelled.store(false, std::sync::atomic::Ordering::SeqCst);
+                                    if !entry.flags.active.load(std::sync::atomic::Ordering::SeqCst) {
+                                        self.start_entry(entry);
+                                    }
+                                }
+                            }
+                            self.persist_queue();
+                        }
+                        qx -= 110.0;
+                    }
+                    if active_count > 0 {
+                        let rect = Rect::from_min_size(pos2(qx - 104.0, y), vec2(104.0, 32.0));
+                        if button(ui, &p, clip, rect, "توقف همه", Some("clock"), BtnStyle::Ghost, &pal, &self.icons, "queue_pause_all") {
+                            for entry in &entries {
+                                let st = entry.status.lock().map(|g| g.state).unwrap_or(DlState::Cancelled);
+                                if matches!(st, DlState::Running | DlState::Queued) {
+                                    entry.flags.paused.store(true, std::sync::atomic::Ordering::SeqCst);
+                                    if let Ok(mut g) = entry.status.lock() {
+                                        if g.state == DlState::Queued {
+                                            g.state = DlState::Paused;
+                                        }
+                                    }
+                                }
+                            }
+                            self.persist_queue();
+                        }
+                    }
+                    ft(&p, pos2(left + 4.0, y + 8.0), Align2::LEFT_TOP, &format!("{} در حال دانلود · {} متوقف", active_count, paused_count), 12.0, pal.muted);
+                    y += 42.0;
+                }
                 if entries.is_empty() {
                     ft(&p, pos2(right, y), Align2::RIGHT_TOP, "هیچ دانلودی در صف نیست.", 14.0, pal.muted);
                     y += 30.0;
@@ -2912,10 +3185,11 @@ impl App {
                     if row.bottom() > clip.top() && row.top() < clip.bottom() {
                         p.rect_filled(row, 6.0, pal.surface);
                         ellipsis_line(&p, Rect::from_min_size(pos2(left + 150.0, y + 8.0), vec2((width - 170.0).max(120.0), 22.0)), &job.title, 13.5, pal.title, Align2::RIGHT_TOP);
+                        let steam_job = job.mode == 3;
                         let (phase_txt, col) = match job.phase {
-                            0 => ("در حال دانلود برای نصب", pal.muted),
-                            1 => ("در حال استخراج و نصب", pal.muted),
-                            2 => ("نصب شد", pal.accent),
+                            0 => (if steam_job { "در حال دانلود بکاپ استیم" } else { "در حال دانلود برای نصب" }, pal.muted),
+                            1 => (if steam_job { "در حال نصب در استیم" } else { "در حال استخراج و نصب" }, pal.muted),
+                            2 => (if steam_job { "در استیم نصب شد" } else { "نصب شد" }, pal.accent),
                             _ => ("خطا", Color32::from_rgb(255, 140, 140)),
                         };
                         ft(&p, pos2(right - 14.0, y + 32.0), Align2::RIGHT_TOP, phase_txt, 11.5, col);
@@ -2970,7 +3244,17 @@ impl App {
                 }
                 y += 46.0;
 
-                let items: Vec<store::InstalledItem> = self.installed.clone();
+                let filter_q = self.lib_query.trim().to_lowercase();
+                let items: Vec<store::InstalledItem> = self
+                    .installed
+                    .iter()
+                    .filter(|it| {
+                        filter_q.is_empty()
+                            || it.title.to_lowercase().contains(&filter_q)
+                            || it.path.to_lowercase().contains(&filter_q)
+                    })
+                    .cloned()
+                    .collect();
                 if items.is_empty() {
                     ft(&p, pos2(right, y), Align2::RIGHT_TOP, "هنوز چیزی نصب نشده.", 14.0, pal.muted);
                     y += 30.0;
@@ -2986,6 +3270,23 @@ impl App {
                         groups.push((key, it.title.clone(), vec![it.clone()]));
                     }
                 }
+                let sort_mode = self.lib_sort;
+                if sort_mode != 0 {
+                    let play = &self.playtime;
+                    groups.sort_by(|a, b| {
+                        let a_path = a.2.first().map(|i| i.path.as_str()).unwrap_or("");
+                        let b_path = b.2.first().map(|i| i.path.as_str()).unwrap_or("");
+                        match sort_mode {
+                            1 => library::last_played_for(play, a_path)
+                                .cmp(&library::last_played_for(play, b_path))
+                                .reverse(),
+                            2 => a.1.to_lowercase().cmp(&b.1.to_lowercase()),
+                            _ => library::seconds_for(play, a_path)
+                                .cmp(&library::seconds_for(play, b_path))
+                                .reverse(),
+                        }
+                    });
+                }
                 let mut remove: Option<String> = None;
                 let mut open: Option<String> = None;
                 let mut restore: Option<String> = None;
@@ -2998,19 +3299,33 @@ impl App {
                         if row.bottom() > clip.top() && row.top() < clip.bottom() {
                             p.rect_filled(row, 0.0, pal.surface);
                             self.icons.draw(&p, kind_icon(&it.kind_label), Rect::from_min_size(pos2(right - 34.0, y + 18.0), vec2(20.0, 20.0)), pal.faint);
-                            ellipsis_line(&p, Rect::from_min_size(pos2(left + 220.0, y + 8.0), vec2(width - 264.0, 22.0)), title, 13.5, pal.title, Align2::RIGHT_TOP);
-                            ellipsis_line(&p, Rect::from_min_size(pos2(left + 220.0, y + 34.0), vec2(width - 264.0, 18.0)), &it.path, 11.0, pal.muted, Align2::RIGHT_TOP);
+                            ellipsis_line(&p, Rect::from_min_size(pos2(left + 320.0, y + 8.0), vec2(width - 364.0, 22.0)), title, 13.5, pal.title, Align2::RIGHT_TOP);
+                            ellipsis_line(&p, Rect::from_min_size(pos2(left + 320.0, y + 34.0), vec2((width - 540.0).max(60.0), 18.0)), &it.path, 11.0, pal.muted, Align2::RIGHT_TOP);
+                            {
+                                let secs = library::seconds_for(&self.playtime, &it.path);
+                                let running = self.running.iter().any(|r| r.path == it.path || r.title == it.title);
+                                let badge = if running { "در حال اجرا".to_string() } else { library::format_playtime(secs) };
+                                if !badge.is_empty() {
+                                    ellipsis_line(&p, Rect::from_min_size(pos2(right - 208.0, y + 34.0), vec2(164.0, 18.0)), &badge, 11.0, if running { pal.accent } else { pal.muted }, Align2::RIGHT_TOP);
+                                }
+                            }
                             let has_bak = !it.backup.is_empty();
-                            let open_x = left + if has_bak { 124.0 } else { 94.0 };
-                            if button(ui, &p, clip, Rect::from_min_size(pos2(open_x, y + 16.0), vec2(104.0, 32.0)), "باز کردن پوشه", Some("folder"), BtnStyle::Ghost, &pal, &self.icons, ("inst_open", &it.path)) {
+                            let mut do_launch = false;
+                            if button(ui, &p, clip, Rect::from_min_size(pos2(left + 12.0, y + 16.0), vec2(76.0, 32.0)), "اجرا", Some("play"), BtnStyle::Primary, &pal, &self.icons, ("inst_run", &it.path)) {
+                                do_launch = true;
+                            }
+                            if button(ui, &p, clip, Rect::from_min_size(pos2(left + 94.0, y + 16.0), vec2(104.0, 32.0)), "باز کردن پوشه", Some("folder"), BtnStyle::Ghost, &pal, &self.icons, ("inst_open", &it.path)) {
                                 open = Some(it.path.clone());
                             }
                             if has_bak {
-                                if button(ui, &p, clip, Rect::from_min_size(pos2(left + 12.0, y + 16.0), vec2(106.0, 32.0)), "بازگردانی پشتیبان", Some("clock"), BtnStyle::Ghost, &pal, &self.icons, ("inst_restore", &it.path)) {
+                                if button(ui, &p, clip, Rect::from_min_size(pos2(left + 204.0, y + 16.0), vec2(106.0, 32.0)), "بازگردانی پشتیبان", Some("clock"), BtnStyle::Ghost, &pal, &self.icons, ("inst_restore", &it.path)) {
                                     restore = Some(it.backup.clone());
                                 }
-                            } else if button(ui, &p, clip, Rect::from_min_size(pos2(left + 12.0, y + 16.0), vec2(76.0, 32.0)), "حذف", Some("trash"), BtnStyle::Ghost, &pal, &self.icons, ("inst_remove", &it.path)) {
+                            } else if button(ui, &p, clip, Rect::from_min_size(pos2(left + 204.0, y + 16.0), vec2(76.0, 32.0)), "حذف", Some("trash"), BtnStyle::Ghost, &pal, &self.icons, ("inst_remove", &it.path)) {
                                 remove = Some(it.path.clone());
+                            }
+                            if do_launch {
+                                self.launch_installed(it);
                             }
                         }
                         y += 72.0;
@@ -3040,18 +3355,32 @@ impl App {
                                 p.rect_filled(badge, 0.0, pal.surface2);
                                 ft(&p, badge.center(), Align2::CENTER_CENTER, &it.crack, 11.0, pal.accent);
                             }
-                            ellipsis_line(&p, Rect::from_min_size(pos2(left + 220.0, y + 34.0), vec2(width - 264.0, 16.0)), &it.path, 10.5, pal.muted, Align2::RIGHT_TOP);
+                            ellipsis_line(&p, Rect::from_min_size(pos2(left + 320.0, y + 34.0), vec2((width - 540.0).max(60.0), 16.0)), &it.path, 10.5, pal.muted, Align2::RIGHT_TOP);
+                            {
+                                let secs = library::seconds_for(&self.playtime, &it.path);
+                                let running = self.running.iter().any(|r| r.path == it.path || r.title == it.title);
+                                let badge = if running { "در حال اجرا".to_string() } else { library::format_playtime(secs) };
+                                if !badge.is_empty() {
+                                    ellipsis_line(&p, Rect::from_min_size(pos2(right - 208.0, y + 34.0), vec2(164.0, 16.0)), &badge, 11.0, if running { pal.accent } else { pal.muted }, Align2::RIGHT_TOP);
+                                }
+                            }
                             let has_bak = !it.backup.is_empty();
-                            let open_x = left + if has_bak { 124.0 } else { 94.0 };
-                            if button(ui, &p, clip, Rect::from_min_size(pos2(open_x, y + 12.0), vec2(104.0, 32.0)), "باز کردن پوشه", Some("folder"), BtnStyle::Ghost, &pal, &self.icons, ("inst_open", &it.path)) {
+                            let mut do_launch = false;
+                            if button(ui, &p, clip, Rect::from_min_size(pos2(left + 12.0, y + 12.0), vec2(76.0, 32.0)), "اجرا", Some("play"), BtnStyle::Primary, &pal, &self.icons, ("inst_run", &it.path)) {
+                                do_launch = true;
+                            }
+                            if button(ui, &p, clip, Rect::from_min_size(pos2(left + 94.0, y + 12.0), vec2(104.0, 32.0)), "باز کردن پوشه", Some("folder"), BtnStyle::Ghost, &pal, &self.icons, ("inst_open", &it.path)) {
                                 open = Some(it.path.clone());
                             }
                             if has_bak {
-                                if button(ui, &p, clip, Rect::from_min_size(pos2(left + 12.0, y + 12.0), vec2(106.0, 32.0)), "بازگردانی پشتیبان", Some("clock"), BtnStyle::Ghost, &pal, &self.icons, ("inst_restore", &it.path)) {
+                                if button(ui, &p, clip, Rect::from_min_size(pos2(left + 204.0, y + 12.0), vec2(106.0, 32.0)), "بازگردانی پشتیبان", Some("clock"), BtnStyle::Ghost, &pal, &self.icons, ("inst_restore", &it.path)) {
                                     restore = Some(it.backup.clone());
                                 }
-                            } else if button(ui, &p, clip, Rect::from_min_size(pos2(left + 12.0, y + 12.0), vec2(76.0, 32.0)), "حذف", Some("trash"), BtnStyle::Ghost, &pal, &self.icons, ("inst_remove", &it.path)) {
+                            } else if button(ui, &p, clip, Rect::from_min_size(pos2(left + 204.0, y + 12.0), vec2(76.0, 32.0)), "حذف", Some("trash"), BtnStyle::Ghost, &pal, &self.icons, ("inst_remove", &it.path)) {
                                 remove = Some(it.path.clone());
+                            }
+                            if do_launch {
+                                self.launch_installed(it);
                             }
                         }
                         y += 62.0;
@@ -3077,7 +3406,16 @@ impl App {
             }
             LibTab::Favourites => {
                 let base = self.cfg.base_url.clone();
-                let items: Vec<store::FavItem> = self.favs.clone();
+                let fav_q = self.lib_query.trim().to_lowercase();
+                let mut items: Vec<store::FavItem> = self.favs.clone();
+                if !fav_q.is_empty() {
+                    items.retain(|f| {
+                        f.title.to_lowercase().contains(&fav_q) || f.kind_label.to_lowercase().contains(&fav_q)
+                    });
+                }
+                if self.lib_sort == 2 {
+                    items.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+                }
                 if items.is_empty() {
                     ft(&p, pos2(right, y), Align2::RIGHT_TOP, "کتابخانه خالی است؛ از صفحه هر آیتم آن را اضافه کن.", 14.0, pal.muted);
                     y += 30.0;
@@ -3126,7 +3464,16 @@ impl App {
                 let _ = base;
             }
             LibTab::Wishlist => {
-                let items: Vec<store::WishItem> = self.wishlist.clone();
+                let wish_q = self.lib_query.trim().to_lowercase();
+                let mut items: Vec<store::WishItem> = self.wishlist.clone();
+                if !wish_q.is_empty() {
+                    items.retain(|w| {
+                        w.title.to_lowercase().contains(&wish_q) || w.kind_label.to_lowercase().contains(&wish_q)
+                    });
+                }
+                if self.lib_sort == 2 {
+                    items.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+                }
                 if items.is_empty() {
                     ft(&p, pos2(right, y), Align2::RIGHT_TOP, "ویش‌لیست خالی است؛ از صفحه هر آیتم آن را اضافه کن.", 14.0, pal.muted);
                     y += 30.0;
@@ -3230,6 +3577,19 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn launch_installed(&mut self, item: &store::InstalledItem) {
+        match library::find_launch_exe(&item.path, &item.file, &item.title) {
+            Some(exe) => match library::launch(&exe, &item.title) {
+                Ok(run) => {
+                    self.running.push(run);
+                    self.say(&format!("{} اجرا شد.", item.title));
+                }
+                Err(e) => self.say(&e),
+            },
+            None => self.say("فایل اجرایی این بازی پیدا نشد؛ از باز کردن پوشه خودت اجرا کن."),
         }
     }
 
@@ -3703,7 +4063,7 @@ impl eframe::App for App {
                 .unwrap_or(false)
         });
         let installing = self.install_jobs.iter().any(|j| j.phase <= 1);
-        if active || installing {
+        if active || installing || !self.running.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
     }

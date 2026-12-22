@@ -398,6 +398,7 @@ fn add_item(
         crack,
         kind: String::new(),
         backup: String::new(),
+        steam_appid: 0,
     });
 }
 

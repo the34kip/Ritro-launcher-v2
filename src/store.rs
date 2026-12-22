@@ -210,6 +210,10 @@ pub struct InstalledItem {
     /// Backup folder for a mod/فارسی‌ساز install, empty for game installs.
     #[serde(default)]
     pub backup: String,
+    /// Steam App ID when the game was installed into Steam from a Steam Backup edition
+    /// (release 117); 0 otherwise.
+    #[serde(default)]
+    pub steam_appid: i64,
 }
 
 pub fn load_installed() -> Vec<InstalledItem> {
