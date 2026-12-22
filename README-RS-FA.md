@@ -116,6 +116,8 @@ ritro-launcher/
   build.rs                 (حک آیکون در exe ویندوز)
   build-windows.bat        (build + Inno Setup)
   README-RS-FA.md
+  THIRD-PARTY-NOTICES.md   (اطلاعیه مجوز AWNext و مجوزهای شخص ثالث)
+  LICENSES/                (متن LGPL-3.0 و NOTICE مربوط به AWNext)
   LAUNCHER-DESIGN-FA.md    (سند طراحی کامل)
   installer/installer.iss  (Inno Setup)
   installer/ritro-launcher.nsi (NSIS جایگزین)
@@ -132,3 +134,7 @@ ritro-launcher/
 ## مجوز
 
 کد لانچر MIT. فونت Estedad تحت SIL OFL. لوگو، تصویر گربه و آیکون های پیکسلی متعلق به RitroHub هستند.
+
+این لانچر با Achievement Watcher Next (AWNext) کار می کند، ولی هیچ کد یا فایلی از AWNext داخل لانچر نیست: لانچر فقط کش اچیومنت AWNext را می خواند (`src/achievements.rs`) و پریست `Ritro.awpreset` را در پوشه presets آن کپی می کند (`src/main.rs`). AWNext تحت مجوز LGPL-3.0 است و مال Shirowwww و مشارکت کنندگان: https://github.com/Shirowwww/Achievement-Watcher-Next
+
+متن کامل مجوز، اطلاعیه خود AWNext و توضیح این که چه چیزی استفاده شده در `THIRD-PARTY-NOTICES.md` و پوشه `LICENSES/` هست.
