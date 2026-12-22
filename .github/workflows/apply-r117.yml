@@ -17,7 +17,9 @@ jobs:
       - name: Apply r116+r117 launcher patch
         run: |
           set -euo pipefail
-          cat tmp_patch_r117/part*.b64 | tr -d '\n\r ' | base64 -d | gunzip > /tmp/r117.patch
+          cat tmp_patch_r117/part01.b64 tmp_patch_r117/part02.b64 > /tmp/r117.gz
+          gunzip -c /tmp/r117.gz > /tmp/r117.patch
+          head -5 /tmp/r117.patch
           git apply --whitespace=nowarn /tmp/r117.patch
           git config user.name "pally-sync"
           git config user.email "pally-sync@users.noreply.github.com"
