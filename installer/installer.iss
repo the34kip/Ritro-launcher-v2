@@ -1,5 +1,5 @@
 ; Inno Setup 6 script for Ritro Launcher
-; Build (from the Launcher folder, after cargo build --release):
+; Build (after cargo build --release):
 ;   ISCC /DMyAppVersion=1.0.0 /DMyAppSizeBytes=8000000 installer\installer.iss
 ; Output: dist\RitroLauncher-Setup.exe
 ;
@@ -13,6 +13,8 @@
 ;   - {app}\update.json and HKA\Software\RitroHub\Ritro Launcher (Version, UpdateUrl)
 ;   - Update check: lists https://api.github.com/repos/the34kip/Ritro-launcher-v2/releases and picks the newest launcher-v* tag
 ;     (human page: https://github.com/the34kip/Ritro-launcher-v2/releases/latest)
+;   - Registry uses HKA (HKLM in all-users mode, HKCU in per-user mode) only, never HKCR,
+;     so a per-user install (PrivilegesRequired=lowest) needs no administrator rights.
 
 #ifndef MyAppVersion
   #define MyAppVersion "1.0.0"
@@ -91,10 +93,10 @@ Root: HKA; Subkey: "Software\RitroHub\Ritro Launcher"; ValueType: string; ValueN
 Root: HKA; Subkey: "Software\RitroHub\Ritro Launcher"; ValueType: string; ValueName: "UpdateUrl"; ValueData: "{#MyAppUpdatesPage}"
 Root: HKA; Subkey: "Software\RitroHub\Ritro Launcher"; ValueType: string; ValueName: "UpdateApiUrl"; ValueData: "{#MyAppUpdatesAPI}"
 Root: HKA; Subkey: "Software\RitroHub\Ritro Launcher"; ValueType: string; ValueName: "ExeName"; ValueData: "{#MyAppExeName}"
-Root: HKCR; Subkey: "ritro"; ValueType: string; ValueName: ""; ValueData: "URL:Ritro Protocol"; Flags: uninsdeletekey
-Root: HKCR; Subkey: "ritro"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
-Root: HKCR; Subkey: "ritro\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
-Root: HKCR; Subkey: "ritro\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\ritro"; ValueType: string; ValueName: ""; ValueData: "URL:Ritro Protocol"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\ritro"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\ritro\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
+Root: HKA; Subkey: "Software\Classes\ritro\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
